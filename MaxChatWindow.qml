@@ -769,6 +769,44 @@ FloatingWindow {
         Layout.fillHeight: true
         spacing: 0
 
+        // Non-destructive request warning banner (shown on timeout/limit without clearing last valid view)
+        Rectangle {
+          visible: client.lastRequestError.length > 0
+          Layout.fillWidth: true
+          Layout.preferredHeight: 26
+          color: theme.dark ? "#3a2e14" : "#fff5cc"
+
+          Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; height: 1; color: win.subtleBorder }
+
+          RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 10
+            anchors.rightMargin: 8
+            spacing: 8
+            Text {
+              text: "⚠ " + client.lastRequestError
+              textFormat: Text.PlainText
+              font.family: theme.font
+              font.pixelSize: 11
+              color: theme.dark ? "#ffd770" : "#5c4300"
+              elide: Text.ElideRight
+              Layout.fillWidth: true
+            }
+            Text {
+              text: "✕"
+              textFormat: Text.PlainText
+              font.pixelSize: 11
+              font.bold: true
+              color: theme.dark ? "#ffd770" : "#5c4300"
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: client.lastRequestError = ""
+              }
+            }
+          }
+        }
+
         // Scrollable Message Viewport
         Rectangle {
           Layout.fillWidth: true
@@ -827,6 +865,23 @@ FloatingWindow {
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
             model: win.visible ? client.messages : []
+
+            header: Item {
+              width: msgFlick.width - 10
+              height: client.hasMoreMessages ? 38 : 0
+              visible: client.hasMoreMessages
+
+              PlatButton {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.top: parent.top
+                anchors.topMargin: 2
+                label: client.loadingOlderMessages
+                  ? "Loading older messages…"
+                  : ("Load older messages (" + Math.max(1, client.totalMessages - client.messages.length) + " more)")
+                enabled: !client.loadingOlderMessages
+                onClicked: client.loadOlderMessages()
+              }
+            }
 
             delegate: Rectangle {
               id: msgCard

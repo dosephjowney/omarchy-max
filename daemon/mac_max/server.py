@@ -38,6 +38,52 @@ DEFAULT_SOCKET = os.environ.get("MAC_MAX_SOCKET") or os.path.join(RUNTIME_DIR, "
 TOKEN_PATH = os.path.join(RUNTIME_DIR, "auth.token")
 CURL_CFG_PATH = os.path.join(RUNTIME_DIR, "curl.cfg")
 DAEMON_INFO = os.path.join(DB_DIR, "daemon.json")
+MAX_EVENT_BYTES = 196608  # 192 KiB hard cap per streamed event line
+DEFAULT_HISTORY_PAGE_SIZE = 30
+MAX_HISTORY_PAGE_BYTES = 384 * 1024  # 384 KiB per paged history response
+
+
+def _encode_bounded_event(
+    event: str, payload: dict[str, Any], max_bytes: int = MAX_EVENT_BYTES
+) -> bytes:
+    """Serialize an NDJSON event line strictly within max_bytes."""
+    raw = (json.dumps({"event": event, "data": payload}, ensure_ascii=False) + "\n").encode("utf-8")
+    if len(raw) <= max_bytes:
+        return raw
+
+    trimmed = dict(payload)
+    trimmed["truncated"] = True
+    trimmed.pop("blocks", None)
+    if isinstance(trimmed.get("thought_text"), str) and len(trimmed["thought_text"]) > 2048:
+        trimmed["thought_text"] = trimmed["thought_text"][-2048:]
+    if isinstance(trimmed.get("tool"), dict):
+        tool_copy = dict(trimmed["tool"])
+        if isinstance(tool_copy.get("input_text"), str) and len(tool_copy["input_text"]) > 2048:
+            tool_copy["input_text"] = tool_copy["input_text"][:2048] + "\n… [truncated]"
+        if isinstance(tool_copy.get("output_text"), str) and len(tool_copy["output_text"]) > 4096:
+            tool_copy["output_text"] = tool_copy["output_text"][:4096] + "\n… [truncated]"
+        trimmed["tool"] = tool_copy
+
+    raw = (json.dumps({"event": event, "data": trimmed}, ensure_ascii=False) + "\n").encode("utf-8")
+    if len(raw) <= max_bytes:
+        return raw
+
+    if isinstance(trimmed.get("content_md"), str):
+        budget = max(1024, (max_bytes - 4096) // 2)
+        trimmed["content_md"] = trimmed["content_md"][:budget] + "\n\n… [response truncated in stream; refreshing]"
+    raw = (json.dumps({"event": event, "data": trimmed}, ensure_ascii=False) + "\n").encode("utf-8")
+    if len(raw) <= max_bytes:
+        return raw
+
+    minimal = {
+        "event": event,
+        "data": {
+            "thread_id": trimmed.get("thread_id") or (trimmed.get("thread") or {}).get("id", ""),
+            "message_id": trimmed.get("message_id", ""),
+            "truncated": True,
+        },
+    }
+    return (json.dumps(minimal, ensure_ascii=False) + "\n").encode("utf-8")
 
 
 def _write_restricted(path: str, content: str) -> None:
@@ -206,7 +252,8 @@ class MaxDaemonServer:
                     if item is None:
                         break
                     ev, payload = item
-                    encoded = json.dumps(payload, ensure_ascii=False)
+                    bounded = json.loads(_encode_bounded_event(ev, payload).decode("utf-8"))
+                    encoded = json.dumps(bounded["data"], ensure_ascii=False)
                     await resp.write(f"event: {ev}\ndata: {encoded}\n\n".encode("utf-8"))
                 except asyncio.TimeoutError:
                     await resp.write(b": keepalive\n\n")
@@ -247,8 +294,7 @@ class MaxDaemonServer:
                     if item is None:
                         break
                     ev, payload = item
-                    line = json.dumps({"event": ev, "data": payload}, ensure_ascii=False)
-                    await resp.write((line + "\n").encode("utf-8"))
+                    await resp.write(_encode_bounded_event(ev, payload))
                 except asyncio.TimeoutError:
                     await resp.write(b'{"event":"ping","data":{}}\n')
         except (asyncio.CancelledError, ConnectionResetError, BrokenPipeError):
@@ -260,7 +306,11 @@ class MaxDaemonServer:
     async def handle_list_threads(self, request: web.Request) -> web.Response:
         q = request.query.get("q", "")
         inc = request.query.get("include_archived", "0") in ("1", "true", "yes")
-        threads = self.db.list_threads(query=q, include_archived=inc)
+        try:
+            limit = int(request.query.get("limit", "100"))
+        except ValueError:
+            limit = 100
+        threads = self.db.list_threads(query=q, include_archived=inc, limit=limit)
         return web.json_response({"threads": threads, "default_agent": get_default_agent()})
 
     async def handle_create_thread(self, request: web.Request) -> web.Response:
@@ -280,7 +330,26 @@ class MaxDaemonServer:
 
     async def handle_get_thread(self, request: web.Request) -> web.Response:
         tid = request.match_info["id"]
-        detail = self.db.get_thread_detail(tid)
+        try:
+            limit = int(request.query.get("limit", str(DEFAULT_HISTORY_PAGE_SIZE)))
+        except ValueError:
+            limit = DEFAULT_HISTORY_PAGE_SIZE
+        before_id = request.query.get("before_id", "").strip()
+        before_created_at: float | None = None
+        raw_before_ts = request.query.get("before_created_at", "").strip()
+        if raw_before_ts:
+            try:
+                before_created_at = float(raw_before_ts)
+            except ValueError:
+                before_created_at = None
+
+        detail = self.db.get_thread_detail(
+            tid,
+            limit=limit,
+            before_created_at=before_created_at,
+            before_id=before_id,
+            max_bytes=MAX_HISTORY_PAGE_BYTES,
+        )
         if not detail:
             return web.json_response({"error": "not found"}, status=404)
         detail["session_meta"] = self.manager.get_session_meta(tid)
@@ -462,7 +531,9 @@ class MaxDaemonServer:
         if existing:
             if existing.get("archived"):
                 existing = self.db.update_thread(existing["id"], archived=False) or existing
-            detail = self.db.get_thread_detail(existing["id"])
+            detail = self.db.get_thread_detail(
+                existing["id"], limit=DEFAULT_HISTORY_PAGE_SIZE, max_bytes=MAX_HISTORY_PAGE_BYTES
+            )
             await self.broadcast("thread_updated", {"thread": existing})
             return web.json_response({"thread": existing, "detail": detail, "already_existed": True})
 
@@ -484,7 +555,9 @@ class MaxDaemonServer:
                     content_md=md,
                     blocks=parse_markdown_blocks(md),
                 )
-        detail = self.db.get_thread_detail(thread["id"])
+        detail = self.db.get_thread_detail(
+            thread["id"], limit=DEFAULT_HISTORY_PAGE_SIZE, max_bytes=MAX_HISTORY_PAGE_BYTES
+        )
         await self.broadcast("thread_updated", {"thread": thread})
         return web.json_response({"thread": thread, "detail": detail, "already_existed": False}, status=201)
 

@@ -6,7 +6,7 @@ CURL_CFG="${RUNTIME_DIR}/curl.cfg"
 MODE="${1:-window}"
 
 if [[ ! -r "$CURL_CFG" ]] || ! curl -fsS -K "$CURL_CFG" "http://localhost/health" >/dev/null 2>&1; then
-  systemctl --user start mac-max-daemon.service 2>/dev/null || ("$HOME/.local/bin/mac-max-daemon" >/dev/null 2>&1 &)
+  systemctl --user restart mac-max-daemon.service 2>/dev/null || ("$HOME/.local/bin/mac-max-daemon" >/dev/null 2>&1 &)
   for _ in {1..25}; do
     [[ -r "$CURL_CFG" ]] && curl -fsS -K "$CURL_CFG" "http://localhost/health" >/dev/null 2>&1 && break
     sleep 0.15

@@ -230,18 +230,14 @@ class _MaxACPClient(acp.Client):
             if now - s.last_text_flush < 0.12:
                 return
             s.last_text_flush = now
-            blocks = None
-            if now - s.last_block_flush >= 0.28:
-                blocks = parse_markdown_blocks(s.current_text)
-                s.last_block_flush = now
+            # Stream bounded plain-text preview during generation; full parsed blocks arrive on turn_done.
             await self.manager.emit(
                 "message_delta",
                 {
                     "thread_id": s.thread_id,
                     "message_id": s.current_message_id,
                     "delta": chunk,
-                    "content_md": s.current_text,
-                    "blocks": blocks,
+                    "content_md": s.current_text[-65536:],
                 },
             )
             return
@@ -276,8 +272,7 @@ class _MaxACPClient(acp.Client):
                         "thread_id": s.thread_id,
                         "message_id": s.current_message_id,
                         "delta": "",
-                        "content_md": s.current_text,
-                        "blocks": parse_markdown_blocks(s.current_text),
+                        "content_md": s.current_text[-65536:],
                     },
                 )
             tc_id = str(getattr(update, "tool_call_id", "") or "tool")
@@ -289,6 +284,10 @@ class _MaxACPClient(acp.Client):
             raw_out = _stringify_io(getattr(update, "raw_output", None))
             content_out = _extract_text(getattr(update, "content", None))
             output_text = content_out or raw_out
+            if len(raw_in) > 8192:
+                raw_in = raw_in[:8192] + "\n… [truncated]"
+            if len(output_text) > 12288:
+                output_text = output_text[:12288] + "\n… [truncated]"
 
             tool_row = self.manager.db.upsert_tool_call(
                 s.thread_id,

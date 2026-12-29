@@ -71,6 +71,7 @@ class MaxDB:
             );
 
             CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_id, created_at);
+            CREATE INDEX IF NOT EXISTS idx_messages_thread_cursor ON messages(thread_id, created_at, id);
             CREATE INDEX IF NOT EXISTS idx_tools_msg ON tool_calls(message_id, created_at);
             """
         )
@@ -87,7 +88,10 @@ class MaxDB:
         d["unread"] = bool(d["unread"])
         return d
 
-    def list_threads(self, query: str = "", include_archived: bool = False) -> list[dict[str, Any]]:
+    def list_threads(
+        self, query: str = "", include_archived: bool = False, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(int(limit), 200))
         params: list[Any] = []
         where: list[str] = []
         if not include_archived:
@@ -107,8 +111,9 @@ class MaxDB:
             FROM threads t
             {clause}
             ORDER BY t.pinned DESC, t.updated_at DESC
-            LIMIT 200
+            LIMIT ?
         """
+        params.append(safe_limit)
         rows = self.conn.execute(sql, params).fetchall()
         return [self._thread_dict(r) for r in rows]
 
@@ -368,25 +373,86 @@ class MaxDB:
             "updated_at": now,
         }
 
-    def get_thread_detail(self, thread_id: str) -> dict[str, Any] | None:
+    @staticmethod
+    def _bound_str(value: str, max_chars: int) -> str:
+        if len(value) <= max_chars:
+            return value
+        return value[:max_chars] + "\n… [truncated]"
+
+    def get_thread_detail(
+        self,
+        thread_id: str,
+        *,
+        limit: int = 30,
+        before_created_at: float | None = None,
+        before_id: str = "",
+        max_bytes: int = 384 * 1024,
+    ) -> dict[str, Any] | None:
         thread = self.get_thread(thread_id)
         if not thread:
             return None
-        msg_rows = self.conn.execute(
-            "SELECT * FROM messages WHERE thread_id = ? ORDER BY created_at ASC",
-            (thread_id,),
-        ).fetchall()
-        tool_rows = self.conn.execute(
-            "SELECT * FROM tool_calls WHERE thread_id = ? ORDER BY created_at ASC",
-            (thread_id,),
-        ).fetchall()
-        tools_by_msg: dict[str, list[dict[str, Any]]] = {}
-        for tr in tool_rows:
-            td = dict(tr)
-            tools_by_msg.setdefault(td["message_id"], []).append(td)
 
-        messages: list[dict[str, Any]] = []
-        for mr in msg_rows:
+        safe_limit = max(1, min(int(limit), 100))
+        total_row = self.conn.execute(
+            "SELECT COUNT(*) AS cnt FROM messages WHERE thread_id = ?",
+            (thread_id,),
+        ).fetchone()
+        total_messages = int(total_row["cnt"]) if total_row else 0
+
+        if before_created_at is not None and before_id:
+            msg_rows = self.conn.execute(
+                """
+                SELECT * FROM messages
+                WHERE thread_id = ?
+                  AND (created_at < ? OR (created_at = ? AND id < ?))
+                ORDER BY created_at DESC, id DESC
+                LIMIT ?
+                """,
+                (thread_id, before_created_at, before_created_at, before_id, safe_limit + 1),
+            ).fetchall()
+        elif before_created_at is not None:
+            msg_rows = self.conn.execute(
+                """
+                SELECT * FROM messages
+                WHERE thread_id = ? AND created_at < ?
+                ORDER BY created_at DESC, id DESC
+                LIMIT ?
+                """,
+                (thread_id, before_created_at, safe_limit + 1),
+            ).fetchall()
+        else:
+            msg_rows = self.conn.execute(
+                """
+                SELECT * FROM messages
+                WHERE thread_id = ?
+                ORDER BY created_at DESC, id DESC
+                LIMIT ?
+                """,
+                (thread_id, safe_limit + 1),
+            ).fetchall()
+
+        has_more = len(msg_rows) > safe_limit
+        if has_more:
+            msg_rows = msg_rows[:safe_limit]
+
+        msg_ids = [str(r["id"]) for r in msg_rows]
+        tools_by_msg: dict[str, list[dict[str, Any]]] = {}
+        if msg_ids:
+            placeholders = ",".join("?" for _ in msg_ids)
+            tool_rows = self.conn.execute(
+                f"SELECT * FROM tool_calls WHERE message_id IN ({placeholders}) ORDER BY created_at ASC",
+                msg_ids,
+            ).fetchall()
+            for tr in tool_rows:
+                td = dict(tr)
+                td["input_text"] = self._bound_str(str(td.get("input_text") or ""), 4096)
+                td["output_text"] = self._bound_str(str(td.get("output_text") or ""), 6144)
+                tools_by_msg.setdefault(td["message_id"], []).append(td)
+
+        # Pack newest-to-oldest within the byte budget so responses never exceed client limits.
+        selected_desc: list[dict[str, Any]] = []
+        used_bytes = 2048
+        for idx, mr in enumerate(msg_rows):
             md = dict(mr)
             try:
                 blocks = json.loads(md.pop("blocks_json", "[]") or "[]")
@@ -396,9 +462,44 @@ class MaxDB:
                 attachments = json.loads(md.pop("attachments_json", "[]") or "[]")
             except Exception:
                 attachments = []
+            md["thought_text"] = self._bound_str(str(md.get("thought_text") or ""), 4096)
             md["blocks"] = blocks
             md["attachments"] = attachments
             md["tool_calls"] = tools_by_msg.get(md["id"], [])
-            messages.append(md)
 
-        return {"thread": thread, "messages": messages}
+            encoded_len = len(json.dumps(md, ensure_ascii=False).encode("utf-8"))
+            if encoded_len > max_bytes:
+                # Single oversized message: strip heavy pre-rendered blocks/tool payloads to fit.
+                md["blocks"] = []
+                md["tool_calls"] = [
+                    {
+                        "id": tc.get("id", ""),
+                        "tool_call_id": tc.get("tool_call_id", ""),
+                        "kind": tc.get("kind", "other"),
+                        "title": tc.get("title", "Tool"),
+                        "status": tc.get("status", "completed"),
+                        "input_text": "",
+                        "output_text": "",
+                    }
+                    for tc in md["tool_calls"][:24]
+                ]
+                md["content_md"] = self._bound_str(
+                    str(md.get("content_md") or ""), max(4096, max_bytes // 4)
+                )
+                encoded_len = len(json.dumps(md, ensure_ascii=False).encode("utf-8"))
+
+            if selected_desc and (used_bytes + encoded_len > max_bytes):
+                has_more = True
+                break
+            selected_desc.append(md)
+            used_bytes += encoded_len
+
+        messages = list(reversed(selected_desc))
+        return {
+            "thread": thread,
+            "messages": messages,
+            "total_messages": total_messages,
+            "has_more": has_more,
+            "oldest_id": messages[0]["id"] if messages else "",
+            "oldest_created_at": messages[0]["created_at"] if messages else 0.0,
+        }

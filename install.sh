@@ -75,7 +75,8 @@ fi
 mkdir -p "$HOME/.config/systemd/user"
 cp "$REPO_DIR/systemd/mac-max-daemon.service" "$HOME/.config/systemd/user/mac-max-daemon.service"
 systemctl --user daemon-reload
-systemctl --user enable --now mac-max-daemon.service
+systemctl --user enable mac-max-daemon.service
+systemctl --user restart mac-max-daemon.service
 
 # 6. Install & enable Omarchy shell service plugin
 mkdir -p "$PLUGIN_DIR"

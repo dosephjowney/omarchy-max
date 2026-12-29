@@ -9,6 +9,11 @@ Item {
 
   readonly property string runtimeDir: (Quickshell.env("XDG_RUNTIME_DIR") || "/run/user/1000") + "/mac-max"
   readonly property string curlCfgPath: runtimeDir + "/curl.cfg"
+  readonly property int maxResponseBytes: 524288      // 512 KiB hard cap before buffering finite responses
+  readonly property int maxEventLineBytes: 262144     // 256 KiB hard cap before buffering NDJSON event lines
+  readonly property int defaultRequestTimeoutMs: 15000
+  readonly property int historyPageSize: 30
+
   property bool connected: false
   property string defaultAgent: "agy"
   property string defaultWorkspace: Quickshell.env("HOME") + "/Work"
@@ -35,7 +40,25 @@ Item {
   property var activeThread: null
   property var messages: []
   property var liveMessage: null
+  property bool hasMoreMessages: false
+  property bool loadingOlderMessages: false
+  property int totalMessages: 0
+  property string oldestMessageId: ""
+  property real oldestMessageCreatedAt: 0
+  property string lastRequestError: ""
   property var sessionMeta: ({ commands: [], modes: [], current_mode_id: "", config_options: [] })
+
+  // In-flight request cancellation & ordering tokens so timed-out/stale replies never clobber valid state
+  property int _selectSeq: 0
+  property int _olderSeq: 0
+  property int _threadsSeq: 0
+  property int _optionsSeq: 0
+  property int _nativeSeq: 0
+  property var _activeSelectProc: null
+  property var _activeOlderProc: null
+  property var _activeThreadsProc: null
+  property var _activeOptionsProc: null
+  property var _activeNativeProc: null
 
   // Shared draft & UI handoff state between speech balloon and full Platinum window
   property string draftText: ""
@@ -58,13 +81,90 @@ Item {
     Process {
       id: rproc
       property var callback: null
-      property bool _exited: false
-      property bool _streamDone: false
-      property string _captured: ""
+      property int maxBytes: client.maxResponseBytes
+      property int timeoutMs: client.defaultRequestTimeoutMs
+      property string _buf: ""
+      property bool _overflow: false
+      property bool _timedOut: false
+      property bool _cancelled: false
+      property bool _finished: false
 
-      function finishIfReady() {
-        if (!_exited || !_streamDone) return
-        var raw = _captured
+      function complete(ok, parsed, status, bodyStr) {
+        if (_finished) return
+        _finished = true
+        deadlineTimer.stop()
+        _buf = ""
+        var fn = rproc.callback
+        rproc.callback = null
+        if (!_cancelled && fn) {
+          fn(ok, parsed, status, bodyStr)
+        }
+        rproc.destroy()
+      }
+
+      function cancel() {
+        if (_finished) return
+        _cancelled = true
+        deadlineTimer.stop()
+        _buf = ""
+        rproc.callback = null
+        if (rproc.running) rproc.running = false
+        complete(false, null, 0, "cancelled")
+      }
+
+      property Timer deadlineTimer: Timer {
+        interval: Math.max(500, rproc.timeoutMs)
+        repeat: false
+        onTriggered: {
+          if (rproc._finished) return
+          rproc._timedOut = true
+          rproc._buf = ""
+          if (rproc.running) rproc.running = false
+          rproc.complete(false, null, 408, "request timed out")
+        }
+      }
+
+      // Stream raw chunks so we enforce maxBytes BEFORE buffering the full response
+      stdout: SplitParser {
+        splitMarker: ""
+        onRead: function(chunk) {
+          if (rproc._finished || rproc._overflow || rproc._timedOut || rproc._cancelled) return
+          var piece = chunk || ""
+          // Allow small extra margin for trailing "\n<http_code>" status trailer
+          if (rproc._buf.length + piece.length > rproc.maxBytes + 16) {
+            rproc._overflow = true
+            rproc._buf = ""
+            if (rproc.running) rproc.running = false
+            rproc.complete(false, null, 413, "response exceeded size limit")
+            return
+          }
+          rproc._buf += piece
+        }
+      }
+
+      onRunningChanged: {
+        if (running && !_finished) deadlineTimer.restart()
+      }
+
+      onExited: function(exitCode) {
+        if (_finished) return
+        if (_cancelled) {
+          complete(false, null, 0, "cancelled")
+          return
+        }
+        if (_timedOut) {
+          complete(false, null, 408, "request timed out")
+          return
+        }
+        if (_overflow || exitCode === 63) {
+          complete(false, null, 413, "response exceeded size limit")
+          return
+        }
+        if (exitCode === 28) {
+          complete(false, null, 408, "request timed out")
+          return
+        }
+        var raw = _buf
         var nl = raw.lastIndexOf("\n")
         var bodyStr = nl >= 0 ? raw.slice(0, nl) : ""
         var codeStr = nl >= 0 ? raw.slice(nl + 1).trim() : raw.trim()
@@ -72,37 +172,48 @@ Item {
         var ok = (status >= 200 && status < 300)
         var parsed = null
         try { if (bodyStr) parsed = JSON.parse(bodyStr) } catch (e) {}
-        if (rproc.callback) {
-          var fn = rproc.callback
-          rproc.callback = null
-          fn(ok, parsed, status, bodyStr)
-        }
-        rproc.destroy()
-      }
-
-      stdout: StdioCollector {
-        onStreamFinished: {
-          rproc._captured = text || ""
-          rproc._streamDone = true
-          rproc.finishIfReady()
-        }
-      }
-      onExited: function() {
-        rproc._exited = true
-        rproc.finishIfReady()
+        complete(ok, parsed, status, bodyStr)
       }
     }
   }
 
-  function req(method, path, body, cb) {
-    var args = ["curl", "-sS", "-K", curlCfgPath, "-w", "\n%{http_code}", "-X", method, "-H", "Accept: application/json"]
+  function cancelProc(proc) {
+    if (proc && typeof proc.cancel === "function") {
+      try { proc.cancel() } catch (e) {}
+    }
+  }
+
+  function req(method, path, body, cb, opts) {
+    var options = opts || {}
+    var timeoutMs = (options.timeoutMs && options.timeoutMs > 0) ? options.timeoutMs : defaultRequestTimeoutMs
+    var maxBytes = (options.maxBytes && options.maxBytes > 0) ? options.maxBytes : maxResponseBytes
+    var maxTimeSec = Math.max(1, Math.ceil(timeoutMs / 1000))
+    var args = [
+      "curl", "-sS",
+      "-K", curlCfgPath,
+      "--connect-timeout", "3",
+      "--max-time", String(maxTimeSec),
+      "--max-filesize", String(maxBytes),
+      "-w", "\n%{http_code}",
+      "-X", method,
+      "-H", "Accept: application/json"
+    ]
     if (body !== null && body !== undefined) {
       args.push("-H", "Content-Type: application/json", "--data-raw", JSON.stringify(body))
     }
     args.push("http://localhost" + path)
-    var p = reqProcComp.createObject(client, { command: args, callback: cb || null })
-    if (p) p.running = true
-    else if (cb) cb(false, null, 0, "spawn failed")
+    var p = reqProcComp.createObject(client, {
+      command: args,
+      callback: cb || null,
+      maxBytes: maxBytes,
+      timeoutMs: timeoutMs
+    })
+    if (p) {
+      p.running = true
+      return p
+    }
+    if (cb) cb(false, null, 0, "spawn failed")
+    return null
   }
 
   function recomputeSummary() {
@@ -182,14 +293,18 @@ Item {
 
   function fetchAgentOptions(agent, cb) {
     var ag = agent || (activeThread ? activeThread.agent : defaultAgent) || "agy"
+    cancelProc(_activeOptionsProc)
+    var seq = ++_optionsSeq
     loadingOptions = true
-    req("GET", "/agents/" + encodeURIComponent(ag) + "/options", null, function(ok, data) {
+    _activeOptionsProc = req("GET", "/agents/" + encodeURIComponent(ag) + "/options", null, function(ok, data) {
+      if (seq !== _optionsSeq) return
+      _activeOptionsProc = null
       loadingOptions = false
       if (ok && data) {
         agentOptions = data
       }
       if (cb) cb(ok, data)
-    })
+    }, { timeoutMs: 20000 })
   }
 
   function fetchCommands(cb) {
@@ -220,7 +335,7 @@ Item {
         fetchWorkspaces()
       }
       if (cb) cb(picked)
-    })
+    }, { timeoutMs: 120000 })
   }
 
   function pasteClipboardImage(cb) {
@@ -267,7 +382,7 @@ Item {
           draftText = draftText.trim().length > 0 ? (draftText.trim() + " " + t) : t
           if (shouldSend) sendPrompt(draftText)
         }
-      })
+      }, { timeoutMs: 30000 })
     } else {
       voicePhase = "recording"
       req("POST", "/voice/start", {}, function(ok, data) {
@@ -295,27 +410,40 @@ Item {
   }
 
   function refreshThreads(cb) {
-    var qs = "?include_archived=" + (showArchived ? "1" : "0")
+    var qs = "?include_archived=" + (showArchived ? "1" : "0") + "&limit=100"
     if (searchQuery.trim().length > 0) {
       qs += "&q=" + encodeURIComponent(searchQuery.trim())
     }
-    req("GET", "/threads" + qs, null, function(ok, data) {
+    cancelProc(_activeThreadsProc)
+    var seq = ++_threadsSeq
+    _activeThreadsProc = req("GET", "/threads" + qs, null, function(ok, data, status) {
+      if (seq !== _threadsSeq) return
+      _activeThreadsProc = null
       if (ok && data) {
         threads = data.threads || []
         if (data.default_agent) defaultAgent = data.default_agent
+        lastRequestError = ""
+      } else if (status === 408) {
+        lastRequestError = "Thread refresh timed out — showing last loaded list."
+      } else if (status === 413) {
+        lastRequestError = "Thread list response exceeded size limit."
       }
       if (cb) cb(ok)
     })
   }
 
   function fetchNativeSessions(agentFilter, query, cb) {
+    cancelProc(_activeNativeProc)
+    var seq = ++_nativeSeq
     loadingNative = true
     var qs = "?agent=" + encodeURIComponent(agentFilter || "") + "&q=" + encodeURIComponent(query || "")
-    req("GET", "/native-sessions" + qs, null, function(ok, data) {
+    _activeNativeProc = req("GET", "/native-sessions" + qs, null, function(ok, data) {
+      if (seq !== _nativeSeq) return
+      _activeNativeProc = null
       loadingNative = false
       if (ok && data) nativeSessions = data.sessions || []
       if (cb) cb(ok)
-    })
+    }, { timeoutMs: 20000 })
   }
 
   function importNativeSession(sess, cb) {
@@ -325,62 +453,137 @@ Item {
       native_session_id: sess.native_session_id,
       title: sess.title,
       workspace: sess.workspace
-    }, function(ok, data) {
+    }, function(ok, data, status) {
       if (ok && data && data.thread) {
         activeThreadId = data.thread.id
         activeThread = data.thread
         liveMessage = null
+        lastRequestError = ""
         if (data.detail && data.detail.messages) {
           messages = data.detail.messages
+          hasMoreMessages = !!data.detail.has_more
+          totalMessages = data.detail.total_messages || messages.length
+          oldestMessageId = data.detail.oldest_id || (messages.length > 0 ? messages[0].id : "")
+          oldestMessageCreatedAt = data.detail.oldest_created_at || (messages.length > 0 ? (messages[0].created_at || 0) : 0)
         } else {
           messages = []
+          hasMoreMessages = false
+          totalMessages = 0
+          oldestMessageId = ""
+          oldestMessageCreatedAt = 0
         }
         recomputeSummary()
         refreshThreads()
         scrollNeeded()
+      } else if (status === 408 || status === 413) {
+        lastRequestError = status === 408 ? "Import timed out — kept current conversation." : "Imported session exceeded size limit."
       }
       if (cb) cb(ok, data ? data.thread : null)
-    })
+    }, { timeoutMs: 30000 })
   }
 
   function reportUiState(balloonOpen, winOpen) {
     req("POST", "/ui/state", {
       balloon_open: !!balloonOpen,
       window_open: !!winOpen
-    }, null)
+    }, null, { timeoutMs: 5000 })
   }
 
   function selectThread(threadId, cb) {
+    cancelProc(_activeSelectProc)
+    cancelProc(_activeOlderProc)
+    _activeSelectProc = null
+    _activeOlderProc = null
+    loadingOlderMessages = false
     if (!threadId) {
+      ++_selectSeq
       activeThreadId = ""
       activeThread = null
       messages = []
       liveMessage = null
+      hasMoreMessages = false
+      totalMessages = 0
+      oldestMessageId = ""
+      oldestMessageCreatedAt = 0
+      lastRequestError = ""
       recomputeSummary()
       if (cb) cb(true)
       return
     }
-    activeThreadId = threadId
-    req("GET", "/threads/" + threadId, null, function(ok, data) {
-      if (ok && data) {
+    var seq = ++_selectSeq
+    var path = "/threads/" + encodeURIComponent(threadId) + "?limit=" + historyPageSize
+    // Keep the last valid view intact until the new page loads successfully
+    _activeSelectProc = req("GET", path, null, function(ok, data, status) {
+      if (seq !== _selectSeq) return
+      _activeSelectProc = null
+      if (ok && data && data.thread) {
+        activeThreadId = data.thread.id
         activeThread = data.thread
+        lastRequestError = ""
         var allMsgs = data.messages || []
-        if (data.thread && data.thread.status === "running" && allMsgs.length > 0 && allMsgs[allMsgs.length - 1].role === "assistant") {
+        if (data.thread.status === "running" && allMsgs.length > 0 && allMsgs[allMsgs.length - 1].role === "assistant") {
           liveMessage = allMsgs[allMsgs.length - 1]
           messages = allMsgs.slice(0, allMsgs.length - 1)
         } else {
           liveMessage = null
           messages = allMsgs
         }
+        hasMoreMessages = !!data.has_more
+        totalMessages = data.total_messages || allMsgs.length
+        oldestMessageId = data.oldest_id || (allMsgs.length > 0 ? allMsgs[0].id : "")
+        oldestMessageCreatedAt = data.oldest_created_at || (allMsgs.length > 0 ? (allMsgs[0].created_at || 0) : 0)
         sessionMeta = data.session_meta || { commands: [], modes: [], current_mode_id: "", config_options: [] }
-        planReadyToApprove = !!(data.thread && data.thread.plan_mode && messages.length > 0 && messages[messages.length - 1].role === "assistant" && data.thread.status !== "running")
+        planReadyToApprove = !!(data.thread.plan_mode && messages.length > 0 && messages[messages.length - 1].role === "assistant" && data.thread.status !== "running")
         recomputeSummary()
-        fetchAgentOptions(data.thread ? data.thread.agent : defaultAgent)
+        fetchAgentOptions(data.thread.agent || defaultAgent)
         fetchCommands()
         scrollNeeded()
-        if (data.thread && data.thread.unread) {
-          updateThread(threadId, { unread: false })
+        if (data.thread.unread) {
+          updateThread(data.thread.id, { unread: false })
         }
+      } else {
+        if (status === 408) lastRequestError = "Loading conversation timed out — kept previous view."
+        else if (status === 413) lastRequestError = "Conversation page exceeded size limit — kept previous view."
+        else lastRequestError = "Could not load conversation (HTTP " + status + ") — kept previous view."
+      }
+      if (cb) cb(ok)
+    })
+  }
+
+  function loadOlderMessages(cb) {
+    if (!activeThreadId || !hasMoreMessages || loadingOlderMessages || !oldestMessageId) {
+      if (cb) cb(false)
+      return
+    }
+    cancelProc(_activeOlderProc)
+    var seq = ++_olderSeq
+    var targetTid = activeThreadId
+    loadingOlderMessages = true
+    var qs = "?limit=" + historyPageSize
+      + "&before_id=" + encodeURIComponent(oldestMessageId)
+      + "&before_created_at=" + encodeURIComponent(String(oldestMessageCreatedAt))
+    _activeOlderProc = req("GET", "/threads/" + encodeURIComponent(targetTid) + qs, null, function(ok, data, status) {
+      if (seq !== _olderSeq || targetTid !== activeThreadId) return
+      _activeOlderProc = null
+      loadingOlderMessages = false
+      if (ok && data && Array.isArray(data.messages)) {
+        lastRequestError = ""
+        var existingIds = {}
+        for (var i = 0; i < messages.length; i++) existingIds[messages[i].id] = true
+        var older = []
+        for (var j = 0; j < data.messages.length; j++) {
+          if (!existingIds[data.messages[j].id]) older.push(data.messages[j])
+        }
+        if (older.length > 0) {
+          messages = older.concat(messages)
+        }
+        hasMoreMessages = !!data.has_more && (data.messages.length > 0)
+        if (data.total_messages) totalMessages = data.total_messages
+        if (data.oldest_id) oldestMessageId = data.oldest_id
+        if (data.oldest_created_at) oldestMessageCreatedAt = data.oldest_created_at
+      } else {
+        if (status === 408) lastRequestError = "Loading older messages timed out — kept current messages."
+        else if (status === 413) lastRequestError = "Older messages page exceeded size limit."
       }
       if (cb) cb(ok)
     })
@@ -396,6 +599,11 @@ Item {
         activeThread = data.thread
         messages = []
         liveMessage = null
+        hasMoreMessages = false
+        totalMessages = 0
+        oldestMessageId = ""
+        oldestMessageCreatedAt = 0
+        lastRequestError = ""
         recomputeSummary()
         refreshThreads()
       }
@@ -427,6 +635,10 @@ Item {
           activeThread = null
           messages = []
           liveMessage = null
+          hasMoreMessages = false
+          totalMessages = 0
+          oldestMessageId = ""
+          oldestMessageCreatedAt = 0
           recomputeSummary()
         }
         refreshThreads()
@@ -529,10 +741,17 @@ Item {
   }
 
   function clearBalloonState() {
+    cancelProc(_activeSelectProc)
+    cancelProc(_activeOlderProc)
     activeThreadId = ""
     activeThread = null
     messages = []
     liveMessage = null
+    hasMoreMessages = false
+    totalMessages = 0
+    oldestMessageId = ""
+    oldestMessageCreatedAt = 0
+    lastRequestError = ""
     recomputeSummary()
   }
 
@@ -598,6 +817,10 @@ Item {
         activeThread = null
         messages = []
         liveMessage = null
+        hasMoreMessages = false
+        totalMessages = 0
+        oldestMessageId = ""
+        oldestMessageCreatedAt = 0
         recomputeSummary()
       }
       return
@@ -610,6 +833,11 @@ Item {
           var arr = messages.slice()
           arr.push(data.user_message)
           messages = arr
+          totalMessages = Math.max(totalMessages + 1, messages.length)
+          if (!oldestMessageId && data.user_message.id) {
+            oldestMessageId = data.user_message.id
+            oldestMessageCreatedAt = data.user_message.created_at || 0
+          }
         }
         liveMessage = data.assistant_message || null
         recomputeSummary()
@@ -683,6 +911,7 @@ Item {
           var arr4 = messages.slice()
           arr4.push(finalized)
           messages = arr4
+          totalMessages = Math.max(totalMessages + 1, messages.length)
         } else {
           liveMessage = null
           var arr5 = messages.slice()
@@ -702,7 +931,9 @@ Item {
         }
         recomputeSummary()
         scrollNeeded()
-        if (windowOpen && data.thread.unread) {
+        if (data.truncated) {
+          selectThread(activeThreadId)
+        } else if (windowOpen && data.thread.unread) {
           updateThread(activeThreadId, { unread: false })
         }
       }
@@ -710,26 +941,74 @@ Item {
     }
   }
 
-  // Persistent NDJSON event stream using authenticated Unix-socket curl -sN (auto-reconnects)
+  function _dispatchStreamLine(rawLine) {
+    var s = rawLine.trim()
+    if (s.length === 0) return
+    try {
+      var msg = JSON.parse(s)
+      if (msg && msg.event && msg.event !== "ping") {
+        client.handleSseEvent(msg.event, msg.data || {})
+      }
+    } catch (e) {
+      console.warn("MaxClient stream parse err:", e)
+    }
+  }
+
+  // Persistent NDJSON event stream with chunk-level byte bounding BEFORE line buffering/parsing
   Process {
     id: sseProc
-    command: ["curl", "-sN", "--no-buffer", "-K", client.curlCfgPath, "http://localhost/stream"]
+    property string _lineBuf: ""
+    property bool _droppingLine: false
+    command: [
+      "curl", "-sN", "--no-buffer",
+      "--connect-timeout", "3",
+      "--speed-time", "60", "--speed-limit", "1",
+      "-K", client.curlCfgPath,
+      "http://localhost/stream"
+    ]
     stdout: SplitParser {
-      splitMarker: "\n"
-      onRead: function(line) {
-        var s = line.trim()
-        if (s.length === 0) return
-        try {
-          var msg = JSON.parse(s)
-          if (msg && msg.event && msg.event !== "ping") {
-            client.handleSseEvent(msg.event, msg.data || {})
+      splitMarker: ""
+      onRead: function(chunk) {
+        var data = chunk || ""
+        var start = 0
+        while (start < data.length) {
+          var nl = data.indexOf("\n", start)
+          if (nl === -1) {
+            var tail = data.slice(start)
+            if (sseProc._droppingLine) return
+            if (sseProc._lineBuf.length + tail.length > client.maxEventLineBytes) {
+              sseProc._lineBuf = ""
+              sseProc._droppingLine = true
+              console.warn("MaxClient: dropped oversized event line (> " + client.maxEventLineBytes + " bytes)")
+              return
+            }
+            sseProc._lineBuf += tail
+            return
           }
-        } catch (e) {
-          console.warn("MaxClient stream parse err:", e)
+          var seg = data.slice(start, nl)
+          start = nl + 1
+          if (sseProc._droppingLine) {
+            sseProc._droppingLine = false
+            if (client.activeThreadId) client.selectThread(client.activeThreadId)
+            else client.refreshThreads()
+            continue
+          }
+          if (sseProc._lineBuf.length + seg.length > client.maxEventLineBytes) {
+            sseProc._lineBuf = ""
+            console.warn("MaxClient: dropped oversized event line (> " + client.maxEventLineBytes + " bytes)")
+            if (client.activeThreadId) client.selectThread(client.activeThreadId)
+            else client.refreshThreads()
+            continue
+          }
+          var fullLine = sseProc._lineBuf + seg
+          sseProc._lineBuf = ""
+          client._dispatchStreamLine(fullLine)
         }
       }
     }
     onExited: function() {
+      sseProc._lineBuf = ""
+      sseProc._droppingLine = false
       client.connected = false
       reconnectTimer.restart()
     }
