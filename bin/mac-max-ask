@@ -1,0 +1,51 @@
+#!/bin/bash
+# Headless query bridge for Max (Office 98 Mac Assistant) -> Omarchy's default agent.
+# Usage: mac-max-ask [--continue] "<prompt>"
+set -euo pipefail
+
+CONT=false
+if [[ ${1:-} == "--continue" ]]; then
+  CONT=true
+  shift
+fi
+
+PROMPT="${*:-}"
+[[ -n "$PROMPT" ]] || { echo "Please type a question for Max."; exit 1; }
+
+[[ -d "$HOME/Work" ]] && cd "$HOME/Work"
+
+AGENT=$(omarchy-default-agent 2>/dev/null || cat "$HOME/.config/omarchy/defaults/agent" 2>/dev/null || echo "")
+if [[ -z "$AGENT" ]]; then
+  echo "No default Omarchy agent is configured. Run: omarchy default agent <name>"
+  exit 1
+fi
+
+SYS_HINT="Respond concisely in plain text (no heavy markdown tables) as Max, a helpful classic Mac assistant inside a compact desktop speech balloon. Keep answers clear and practical."
+FULL_PROMPT="$PROMPT"
+
+case "$AGENT" in
+  agy)
+    args=(agy --dangerously-skip-permissions)
+    [[ $CONT == true ]] && args+=(--continue)
+    exec "${args[@]}" "-p=$FULL_PROMPT"
+    ;;
+  claude)
+    args=(claude -p --permission-mode auto --append-system-prompt "$SYS_HINT")
+    [[ $CONT == true ]] && args+=(--continue)
+    exec "${args[@]}" "$FULL_PROMPT"
+    ;;
+  codex)
+    exec codex exec "$FULL_PROMPT"
+    ;;
+  opencode)
+    exec opencode run "$FULL_PROMPT"
+    ;;
+  kimi)
+    exec kimi --prompt "$FULL_PROMPT"
+    ;;
+  *)
+    # Fallback: launch interactive agent window if agent has no known print flag
+    omarchy-agent --prompt "$FULL_PROMPT" >/dev/null 2>&1 &
+    echo "Opened '$AGENT' in a full terminal window for your request!"
+    ;;
+esac

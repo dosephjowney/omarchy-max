@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96">
+  <defs>
+    <linearGradient id="crtGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#eef5ea"/>
+      <stop offset="100%" stop-color="#cfdcd0"/>
+    </linearGradient>
+    <linearGradient id="caseGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#eae3cc"/>
+      <stop offset="100%" stop-color="#dcd4ba"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Subtle ground shadow -->
+  <ellipse cx="48" cy="89" rx="31" ry="4.5" fill="rgba(0,0,0,0.28)"/>
+
+  <!-- Little Office 98 sneakers peeking underneath -->
+  <ellipse cx="32" cy="85" rx="10" ry="4.5" fill="#525264" stroke="#141418" stroke-width="1.8"/>
+  <ellipse cx="60" cy="85" rx="10" ry="4.5" fill="#525264" stroke="#141418" stroke-width="1.8"/>
+  <rect x="27" y="83.5" width="7" height="1.8" rx="0.8" fill="rgba(255,255,255,0.65)"/>
+  <rect x="55" y="83.5" width="7" height="1.8" rx="0.8" fill="rgba(255,255,255,0.65)"/>
+
+  <!-- 3D Macintosh Plus top plane -->
+  <polygon points="17,15 26,8 82,8 74,15" fill="#f4eedb" stroke="#181612" stroke-width="2" stroke-linejoin="round"/>
+
+  <!-- 3D Macintosh Plus right side plane -->
+  <polygon points="74,15 82,8 82,78 74,84" fill="#bfb69b" stroke="#181612" stroke-width="2" stroke-linejoin="round"/>
+
+  <!-- Side cooling vent slats -->
+  <g stroke="#7a735e" stroke-width="1.4" stroke-linecap="round">
+    <line x1="76.2" y1="22" x2="80.2" y2="19"/>
+    <line x1="76.2" y1="27" x2="80.2" y2="24"/>
+    <line x1="76.2" y1="32" x2="80.2" y2="29"/>
+    <line x1="76.2" y1="37" x2="80.2" y2="34"/>
+  </g>
+
+  <!-- Main beige front case -->
+  <rect x="15" y="14" width="60" height="71" rx="4.5" fill="url(#caseGrad)" stroke="#181612" stroke-width="2"/>
+
+  <!-- Inner Platinum top/left highlight bevel -->
+  <polyline points="18,82 18,17 72,17" fill="none" stroke="rgba(255,255,255,0.65)" stroke-width="1.4"/>
+
+  <!-- Lower recessed chin bezel -->
+  <rect x="17" y="76" width="56" height="7" fill="#cec6ad"/>
+  <line x1="17" y1="76" x2="73" y2="76" stroke="#8f8872" stroke-width="1.1"/>
+
+  <!-- 3.5" Floppy drive slot -->
+  <rect x="46" y="65" width="22" height="3.2" fill="#2b2824"/>
+  <rect x="52" y="63.8" width="8.5" height="5.4" fill="#5c564a"/>
+  <rect x="54.2" y="65.5" width="4.2" height="2" fill="#181612"/>
+  <rect x="69" y="66" width="1.8" height="1.8" fill="#181612"/>
+
+  <!-- Classic 6-color Rainbow Apple badge -->
+  <g>
+    <rect x="21" y="62.5" width="6" height="1.2" fill="#61bb46"/>
+    <rect x="21" y="63.7" width="6" height="1.2" fill="#fdb827"/>
+    <rect x="21" y="64.9" width="6" height="1.2" fill="#f5821f"/>
+    <rect x="21" y="66.1" width="6" height="1.2" fill="#e03a3e"/>
+    <rect x="21" y="67.3" width="6" height="1.2" fill="#963d97"/>
+    <rect x="21" y="68.5" width="6" height="1.2" fill="#009ddc"/>
+  </g>
+
+  <!-- Recessed CRT outer bezel -->
+  <rect x="20" y="20" width="50" height="38" rx="4.5" fill="#cec6ad" stroke="#6e6856" stroke-width="1.4"/>
+
+  <!-- Classic CRT screen -->
+  <rect x="23.5" y="23.5" width="43" height="31" rx="4" fill="url(#crtGrad)" stroke="#1d221f" stroke-width="1.8"/>
+
+  <!-- Subtle CRT scanlines -->
+  <g fill="rgba(0,0,0,0.05)">
+    <rect x="25" y="26" width="40" height="1"/>
+    <rect x="25" y="29.5" width="40" height="1"/>
+    <rect x="25" y="33" width="40" height="1"/>
+    <rect x="25" y="36.5" width="40" height="1"/>
+    <rect x="25" y="40" width="40" height="1"/>
+    <rect x="25" y="43.5" width="40" height="1"/>
+    <rect x="25" y="47" width="40" height="1"/>
+    <rect x="25" y="50.5" width="40" height="1"/>
+  </g>
+
+  <!-- Max's expressive Happy Mac face -->
+  <!-- Eyes -->
+  <ellipse cx="36" cy="35.5" rx="3.1" ry="4.2" fill="#141816"/>
+  <ellipse cx="54" cy="35.5" rx="3.1" ry="4.2" fill="#141816"/>
+  <!-- Crisp white eye glints -->
+  <rect x="34.6" y="33.2" width="2.2" height="2.2" fill="#ffffff"/>
+  <rect x="52.6" y="33.2" width="2.2" height="2.2" fill="#ffffff"/>
+  <!-- Friendly eyebrows -->
+  <line x1="31.5" y1="29.5" x2="39.5" y2="28.3" stroke="#141816" stroke-width="1.7" stroke-linecap="round"/>
+  <line x1="50.5" y1="28.3" x2="58.5" y2="29.5" stroke="#141816" stroke-width="1.7" stroke-linecap="round"/>
+  <!-- Classic Macintosh pixel nose -->
+  <polyline points="45,35.5 43.8,41 46.2,41" fill="none" stroke="#141816" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Cheerful smile -->
+  <path d="M 38.5 44.5 Q 45 50.5 51.5 44.5" fill="none" stroke="#141816" stroke-width="2.1" stroke-linecap="round"/>
+</svg>

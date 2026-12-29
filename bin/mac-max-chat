@@ -1,0 +1,39 @@
+#!/bin/bash
+# Open, focus, or restore Max's full Mac OS 8 Platinum chat window (works on any theme).
+set -euo pipefail
+PORT="${MAC_MAX_PORT:-47821}"
+MODE="${1:-window}"
+
+if ! curl -fsS "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
+  systemctl --user start mac-max-daemon.service 2>/dev/null || ("$HOME/.local/bin/mac-max-daemon" >/dev/null 2>&1 &)
+  for _ in {1..20}; do
+    curl -fsS "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1 && break
+    sleep 0.15
+  done
+fi
+
+curl -fsS -X POST "http://127.0.0.1:${PORT}/ui/open" \
+  -H "Content-Type: application/json" \
+  -d "{\"mode\":\"${MODE}\"}" >/dev/null
+
+# If the full window exists in Hyprland (e.g. minimized, shaded, off-screen, or on another workspace), restore & focus it
+if [[ "$MODE" == "window" ]]; then
+  sleep 0.15
+  info=$(hyprctl clients -j 2>/dev/null | jq -r '.[] | select(.class == "org.quickshell" and ((.title // "") | startswith("Max —"))) | "\(.address)|\(.workspace.name)|\(.at[0])|\(.at[1])|\(.size[1])"' | head -n 1 || true)
+  if [[ -n "$info" ]]; then
+    IFS='|' read -r addr wsname wx wy wh <<< "$info"
+    active_ws=$(hyprctl activeworkspace -j 2>/dev/null | jq -r '.id // empty' || true)
+    if [[ "$wsname" == "special:minimized" ]]; then
+      for tag in $(hyprctl clients -j | jq -r --arg a "$addr" '.[] | select(.address == $a) | (.tags // [])[] | select(startswith("omarchy-minimized-from-"))'); do
+        hyprctl dispatch "hl.dsp.window.tag({ tag = \"-$tag\", window = \"address:$addr\" })" >/dev/null 2>&1 || true
+      done
+    fi
+    if [[ -n "$active_ws" && "$wsname" != "$active_ws" ]]; then
+      hyprctl dispatch "hl.dsp.window.move({ workspace = \"$active_ws\", follow = true, window = \"address:$addr\" })" >/dev/null 2>&1 || true
+    fi
+    hyprctl dispatch "hl.dsp.focus({ window = \"address:$addr\" })" >/dev/null 2>&1 || true
+    if [[ "${wh:-999}" -le 24 || "${wy:-100}" -lt 24 ]]; then
+      hyprctl platinum-shade >/dev/null 2>&1 || true
+    fi
+  fi
+fi

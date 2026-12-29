@@ -1,0 +1,5 @@
+#!/bin/bash
+set -euo pipefail
+export PATH="$HOME/.local/share/mise/shims:$HOME/.local/share/mise/command-wrappers/bin:$HOME/.local/bin:/usr/share/omarchy/bin:/usr/local/bin:/usr/bin:$PATH"
+cd "$HOME/.local/share/mac-max"
+exec "$HOME/.local/share/mac-max/.venv/bin/python" -m mac_max.server "$@"

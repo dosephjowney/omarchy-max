@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.5
+Type=Application
+Name=Max Assistant
+Comment=Max — Classic Mac Multi-Agent Chat UI
+Exec=__HOME__/.local/bin/mac-max-chat
+Icon=mac-max
+Terminal=false
+NoDisplay=false
+Categories=Utility;Development;
+StartupWMClass=org.quickshell

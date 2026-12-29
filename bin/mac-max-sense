@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Lightweight desktop-awareness probe for Max Assistant.
+Returns JSON with live dock bounds, floating window titlebar ledges,
+Trash count, active music/audio status, and Omarchy's default agent.
+"""
+import json
+import os
+import subprocess
+
+
+def run_json(cmd):
+    try:
+        out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=1.5)
+        return json.loads(out)
+    except Exception:
+        return None
+
+
+def main():
+    home = os.path.expanduser("~")
+    res = {
+        "dock": None,
+        "windows": [],
+        "trashCount": 0,
+        "audioPlaying": False,
+        "agent": "agy",
+        "hidden": os.path.exists(os.path.join(home, ".local/state/omarchy/mac-max-hidden")),
+    }
+
+    # 1. Default agent
+    try:
+        a = subprocess.check_output(["omarchy-default-agent"], text=True, stderr=subprocess.DEVNULL, timeout=1).strip()
+        if a:
+            res["agent"] = a
+    except Exception:
+        try:
+            with open(os.path.join(home, ".config/omarchy/defaults/agent")) as f:
+                a = f.read().strip()
+                if a:
+                    res["agent"] = a
+        except OSError:
+            pass
+
+    # 2. Live Trash count
+    trash_dir = os.path.join(home, ".local/share/Trash/files")
+    try:
+        res["trashCount"] = len(os.listdir(trash_dir))
+    except OSError:
+        res["trashCount"] = 0
+
+    # 3. Screen height + Dock bounds from hyprctl layers
+    screen_h = 900
+    layers = run_json(["hyprctl", "layers", "-j"])
+    if isinstance(layers, dict):
+        for _mon, mdata in layers.items():
+            levels = (mdata or {}).get("levels", {})
+            for lv_list in levels.values():
+                for lyr in lv_list or []:
+                    ns = lyr.get("namespace", "")
+                    if ns == "omarchy-background" and lyr.get("h", 0) > 0:
+                        screen_h = lyr["h"]
+                    if ns in ("nwg-dock", "omarchy-dock") and lyr.get("w", 0) > 0:
+                        res["dock"] = {
+                            "left": lyr["x"],
+                            "right": lyr["x"] + lyr["w"],
+                            "y": lyr["y"],
+                            "topFromBottom": max(24, screen_h - lyr["y"] - 15),
+                        }
+            break
+
+    # 4. Active workspace floating window titlebars (standable roofs!)
+    active_ws = run_json(["hyprctl", "activeworkspace", "-j"])
+    ws_id = active_ws.get("id") if isinstance(active_ws, dict) else None
+    clients = run_json(["hyprctl", "clients", "-j"])
+    if isinstance(clients, list):
+        for c in clients:
+            if not c.get("mapped") or c.get("hidden") or not c.get("floating"):
+                continue
+            if c.get("fullscreen", 0) != 0:
+                continue
+            cws = (c.get("workspace") or {}).get("id")
+            if ws_id is not None and cws != ws_id:
+                continue
+            at = c.get("at") or [0, 0]
+            sz = c.get("size") or [0, 0]
+            wx, wy = at[0], at[1]
+            ww, wh = sz[0], sz[1]
+            # Need enough width (>=150) and headroom below top menu bar (titlebar top = wy - 22 >= 88)
+            if ww < 150 or (wy - 22) < 88:
+                continue
+            # Top black border of Platinum 22px titlebar is at (wy - 22); Max's shoes are 11px above canvas bottom
+            top_from_bottom = screen_h - (wy - 22) - 11
+            if 40 <= top_from_bottom <= screen_h - 95:
+                title = (c.get("title") or "")
+                res["windows"].append({
+                    "id": c.get("address", ""),
+                    "left": wx + 18,
+                    "right": wx + ww - 18,
+                    "topFromBottom": top_from_bottom,
+                    "title": title[:30],
+                    "isMaxChat": title.startswith("Max —"),
+                })
+
+    # 5. Active music / audio playback (ignore short pw-play UI clicks)
+    try:
+        out = subprocess.check_output(["pactl", "list", "sink-inputs"], text=True, stderr=subprocess.DEVNULL, timeout=1.5)
+        playing = False
+        cur_corked = True
+        cur_is_click = False
+        in_block = False
+        for line in out.splitlines():
+            s = line.strip()
+            if s.startswith("Sink Input #"):
+                if in_block and not cur_corked and not cur_is_click:
+                    playing = True
+                    break
+                in_block = True
+                cur_corked = True
+                cur_is_click = False
+            elif s.startswith("Corked:"):
+                cur_corked = ("yes" in s.lower())
+            elif "application.process.binary" in s or "application.name" in s:
+                if "pw-play" in s or "paplay" in s:
+                    cur_is_click = True
+        if in_block and not cur_corked and not cur_is_click:
+            playing = True
+        res["audioPlaying"] = playing
+    except Exception:
+        pass
+
+    print(json.dumps(res))
+
+
+if __name__ == "__main__":
+    main()

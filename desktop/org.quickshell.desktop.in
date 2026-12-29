@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.5
+Type=Application
+Name=Max
+Comment=Max — Classic Mac Multi-Agent Assistant
+Exec=__HOME__/.local/bin/mac-max-chat
+Icon=__HOME__/.local/share/icons/hicolor/128x128/apps/mac-max.png
+Terminal=false
+NoDisplay=true
+StartupWMClass=org.quickshell

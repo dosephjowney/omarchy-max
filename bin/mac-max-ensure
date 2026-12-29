@@ -1,0 +1,62 @@
+#!/bin/bash
+# Self-bootstrapper invoked by Service.qml when Max is installed via `omarchy plugin add`.
+# Starts mac-max-daemon if not already running and installs Max's dock icon on first run.
+set -euo pipefail
+
+PLUGIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export PATH="$HOME/.local/share/mise/shims:$HOME/.local/share/mise/command-wrappers/bin:$HOME/.local/bin:/usr/share/omarchy/bin:/usr/local/bin:/usr/bin:$PATH"
+PORT="${MAC_MAX_PORT:-47821}"
+DAEMON_DIR="$HOME/.local/share/mac-max"
+
+# 1. Install dock/launcher icon & CLI symlinks on first run (idempotent)
+mkdir -p "$HOME/.local/bin" \
+         "$HOME/.local/share/icons/hicolor/scalable/apps" \
+         "$HOME/.local/share/icons/hicolor/128x128/apps" \
+         "$HOME/.local/share/icons/hicolor/48x48/apps" \
+         "$HOME/.local/share/applications"
+
+for b in mac-max-chat mac-max-toggle mac-max-sense mac-max-daemon; do
+  [[ -e "$HOME/.local/bin/$b" ]] || ln -sf "$PLUGIN_DIR/bin/$b" "$HOME/.local/bin/$b"
+done
+
+if [[ ! -f "$HOME/.local/share/icons/hicolor/128x128/apps/mac-max.png" ]]; then
+  cp "$PLUGIN_DIR/icons/mac-max.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/mac-max.svg"
+  cp "$PLUGIN_DIR/icons/mac-max-128.png" "$HOME/.local/share/icons/hicolor/128x128/apps/mac-max.png"
+  cp "$PLUGIN_DIR/icons/mac-max-48.png" "$HOME/.local/share/icons/hicolor/48x48/apps/mac-max.png"
+  sed "s|__HOME__|$HOME|g" "$PLUGIN_DIR/desktop/org.mac.max.desktop.in" > "$HOME/.local/share/applications/org.mac.max.desktop"
+  sed "s|__HOME__|$HOME|g" "$PLUGIN_DIR/desktop/org.quickshell.desktop.in" > "$HOME/.local/share/applications/org.quickshell.desktop"
+  update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
+  gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
+fi
+
+# 2. If daemon is already healthy, nothing more to do!
+if curl -fsS --max-time 1 "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
+  exit 0
+fi
+
+# 3. Sync daemon Python environment if needed
+mkdir -p "$DAEMON_DIR/mac_max" "$DAEMON_DIR/adapters"
+cp "$PLUGIN_DIR/daemon/pyproject.toml" "$PLUGIN_DIR/daemon/uv.lock" "$DAEMON_DIR/"
+cp "$PLUGIN_DIR/daemon/mac_max/"*.py "$DAEMON_DIR/mac_max/"
+
+if [[ ! -x "$DAEMON_DIR/.venv/bin/python" ]] && command -v uv >/dev/null 2>&1; then
+  (cd "$DAEMON_DIR" && uv sync --frozen >/dev/null 2>&1 || uv sync >/dev/null 2>&1) || true
+fi
+
+# 4. Install Claude/Codex ACP adapters once if npm is present and adapters aren't installed yet
+if [[ ! -x "$DAEMON_DIR/adapters/node_modules/.bin/claude-agent-acp" ]] && command -v npm >/dev/null 2>&1; then
+  (
+    cd "$DAEMON_DIR/adapters"
+    [[ -f package.json ]] || npm init -y >/dev/null 2>&1
+    npm install --no-audit --no-fund @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp >/dev/null 2>&1
+  ) &
+fi
+
+# 5. Start daemon via systemd user unit if installed, else detached background process
+if systemctl --user cat mac-max-daemon.service >/dev/null 2>&1; then
+  systemctl --user start mac-max-daemon.service >/dev/null 2>&1 && exit 0
+fi
+
+if [[ -x "$DAEMON_DIR/.venv/bin/python" ]]; then
+  setsid -f env PATH="$PATH" "$DAEMON_DIR/.venv/bin/python" -m mac_max.server >/dev/null 2>&1
+fi

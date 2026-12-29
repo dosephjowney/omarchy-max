@@ -1,0 +1,11 @@
+#!/bin/bash
+# Toggle Max the Classic Mac Assistant visibility on the desktop.
+FLAG="$HOME/.local/state/omarchy/mac-max-hidden"
+mkdir -p "$(dirname "$FLAG")"
+if [[ -f "$FLAG" ]]; then
+  rm -f "$FLAG"
+  "$HOME/.local/bin/mac-sound" sosumi 0.35 &
+else
+  touch "$FLAG"
+  "$HOME/.local/bin/mac-sound" menu-click 0.28 &
+fi
