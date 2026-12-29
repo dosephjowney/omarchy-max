@@ -36,7 +36,14 @@ Max roams your Hyprland desktop, hops onto your dock and floating window titleba
 omarchy plugin add https://github.com/dosephjowney/omarchy-max.git --enable
 ```
 
-`Service.qml` automatically bootstraps the bundled ACP Python daemon (`uv`), installs Max's dock icon, and brings Max onto your desktop on first load.
+`Service.qml` automatically bootstraps the bundled ACP Python daemon (`uv`), installs Max's dock icon, and brings Max onto your desktop on first load (`agy`, `opencode`, and `kimi` work natively).
+
+To also enable **`claude`** and **`codex`** ACP adapters explicitly:
+
+```bash
+mkdir -p ~/.local/share/mac-max/adapters && cd ~/.local/share/mac-max/adapters
+npm init -y && npm install @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp
+```
 
 ### Option 2 — Full manual install (includes `systemd --user` service)
 
