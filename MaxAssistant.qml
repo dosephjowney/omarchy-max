@@ -3237,17 +3237,20 @@ Item {
       left: Math.round(clampedLeft)
     }
 
-    // Soft, eye-friendly warm cream (light) / warm slate (dark) — classic Max warmth with modern readability
-    readonly property color paperBg: root.theme.dark ? "#22211c" : "#fbf8ec"
-    readonly property color surfaceBg: root.theme.dark ? "#181815" : "#ffffff"
-    readonly property color userBubbleBg: root.theme.dark ? "#2a2b3d" : "#eef0fb"
-    readonly property color asstCardBg: root.theme.dark ? "#21211f" : "#faf9f5"
-    readonly property color codeBg: root.theme.dark ? "#13151a" : "#f4f5f8"
-    readonly property color codeHdrBg: root.theme.dark ? "#1d2028" : "#e7e9ef"
-    readonly property color paperFg: root.theme.dark ? "#f2efe4" : "#1b1c20"
-    readonly property color paperMuted: root.theme.dark ? "#a5a08d" : "#646155"
-    readonly property color paperBorder: root.theme.dark ? "#545042" : "#3a372c"
-    readonly property color softBorder: root.theme.dark ? "#35332a" : "#e4ddc4"
+    // Authentic Mac OS 8 Office 98 warm paper palette (always light classic Mac OS 8 aesthetic!)
+    readonly property color paperBg: "#fdf9d6"
+    readonly property color surfaceBg: "#fffef8"
+    readonly property color userBubbleBg: "#eef0fb"
+    readonly property color asstCardBg: "#faf7e6"
+    readonly property color codeBg: "#f3f4f7"
+    readonly property color codeHdrBg: "#e2e4ea"
+    readonly property color paperFg: "#181814"
+    readonly property color paperMuted: "#5e5a46"
+    readonly property color paperBorder: "#181612"
+    readonly property color softBorder: "#cfc79e"
+    readonly property color platBtnBg: "#dddddd"
+    readonly property color platBevelTop: "#ffffff"
+    readonly property color platBevelBot: "#9a9a9a"
 
     implicitWidth: balloonW
     implicitHeight: balloonH
@@ -3280,13 +3283,13 @@ Item {
     Item {
       anchors.fill: parent
 
-      // Soft ambient shadow
+      // Classic Mac OS 8 crisp drop shadow
       Rectangle {
-        x: 3; y: 4
+        x: 3; y: 3
         width: parent.width - 4
         height: parent.height - 15
-        radius: 11
-        color: root.theme.dark ? Qt.rgba(0, 0, 0, 0.55) : Qt.rgba(0, 0, 0, 0.24)
+        radius: 7
+        color: Qt.rgba(0, 0, 0, 0.30)
       }
 
       Rectangle {
@@ -3294,7 +3297,7 @@ Item {
         x: 0; y: 0
         width: parent.width - 4
         height: parent.height - 15
-        radius: 11
+        radius: 7
         color: balloonWin.paperBg
         border.width: 1.5
         border.color: balloonWin.paperBorder
@@ -3361,15 +3364,16 @@ Item {
 
             Rectangle {
               anchors.verticalCenter: parent.verticalCenter
-              width: 24; height: 24; radius: 5
-              color: expMouse.pressed ? root.theme.highlight : (expMouse.containsMouse ? balloonWin.softBorder : "transparent")
+              width: 22; height: 22; radius: 2
+              color: expMouse.pressed ? root.theme.highlight : balloonWin.platBtnBg
               border.width: 1
-              border.color: balloonWin.softBorder
+              border.color: balloonWin.paperBorder
+              Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 1; height: 1; color: balloonWin.platBevelTop; visible: !expMouse.pressed }
               Text {
                 anchors.centerIn: parent
                 text: "⤢"
                 textFormat: Text.PlainText
-                font.pixelSize: 12
+                font.pixelSize: 11
                 font.bold: true
                 color: expMouse.pressed ? "#ffffff" : balloonWin.paperFg
               }
@@ -3384,15 +3388,16 @@ Item {
 
             Rectangle {
               anchors.verticalCenter: parent.verticalCenter
-              width: 24; height: 24; radius: 5
-              color: closeMouse.pressed ? root.theme.highlight : (closeMouse.containsMouse ? balloonWin.softBorder : "transparent")
+              width: 22; height: 22; radius: 2
+              color: closeMouse.pressed ? root.theme.highlight : balloonWin.platBtnBg
               border.width: 1
-              border.color: balloonWin.softBorder
+              border.color: balloonWin.paperBorder
+              Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 1; height: 1; color: balloonWin.platBevelTop; visible: !closeMouse.pressed }
               Text {
                 anchors.centerIn: parent
                 text: "×"
                 textFormat: Text.PlainText
-                font.pixelSize: 14
+                font.pixelSize: 13
                 font.bold: true
                 color: closeMouse.pressed ? "#ffffff" : balloonWin.paperFg
               }
@@ -3641,8 +3646,8 @@ Item {
                             visible: modelData.type === "quote"
                             width: parent.width
                             implicitHeight: bqTxt.implicitHeight + 8
-                            radius: 4
-                            color: root.theme.dark ? "#1b1c22" : "#f0f1f6"
+                            radius: 3
+                            color: "#f2f0e4"
                             Rectangle {
                               anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
                               width: 3; radius: 1.5; color: root.theme.highlight
@@ -3733,10 +3738,10 @@ Item {
                                   id: bCodeTxt
                                   x: 8; y: 6
                                   textFormat: Text.StyledText
-                                  text: (root.theme.dark || bMsg.isError) ? (modelData.dark_html || "") : (modelData.light_html || "")
+                                  text: bMsg.isError ? (modelData.dark_html || "") : (modelData.light_html || "")
                                   font.family: balloonWin.codeFont
                                   font.pixelSize: 12
-                                  color: (root.theme.dark || bMsg.isError) ? "#e6edf3" : "#181a1f"
+                                  color: bMsg.isError ? "#e6edf3" : "#181a1f"
                                 }
                               }
                             }
@@ -3819,8 +3824,8 @@ Item {
             visible: root.thinking && maxClient.liveToolStatus.length > 0
             width: parent.width
             height: 24
-            radius: 5
-            color: root.theme.dark ? "#28271d" : "#f3eed4"
+            radius: 3
+            color: "#f3edc4"
             border.width: 1
             border.color: balloonWin.softBorder
             Text {
@@ -3843,8 +3848,8 @@ Item {
             visible: !root.thinking && maxClient.planReadyToApprove
             width: parent.width
             height: 30
-            radius: 6
-            color: root.theme.dark ? "#1f2b21" : "#eaf7ec"
+            radius: 3
+            color: "#eaf7ec"
             border.width: 1
             border.color: "#46b850"
             Row {
@@ -3986,24 +3991,24 @@ Item {
             }
           }
 
-          // Clean Modern Footer Bar
+          // Classic Mac OS 8 Platinum Footer Bar
           Row {
             width: parent.width
             spacing: 6
 
-            // Plan toggle pill
+            // Plan toggle button (Platinum beveled)
             Rectangle {
-              width: 52; height: 26; radius: 5
+              width: 52; height: 24; radius: 2
               anchors.verticalCenter: parent.verticalCenter
-              color: (maxClient.activeThread && maxClient.activeThread.plan_mode) ? root.theme.highlight : (planBMouse.pressed ? root.theme.highlight : balloonWin.surfaceBg)
-              border.width: 1; border.color: (maxClient.activeThread && maxClient.activeThread.plan_mode) ? root.theme.highlight : balloonWin.softBorder
+              color: (maxClient.activeThread && maxClient.activeThread.plan_mode) ? root.theme.highlight : (planBMouse.pressed ? root.theme.highlight : balloonWin.platBtnBg)
+              border.width: 1; border.color: balloonWin.paperBorder
+              Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 1; height: 1; color: balloonWin.platBevelTop; visible: !(maxClient.activeThread && maxClient.activeThread.plan_mode) && !planBMouse.pressed }
               Text {
                 anchors.centerIn: parent
                 text: "Plan"
                 textFormat: Text.PlainText
-                font.family: balloonWin.bodyFont
-                font.pixelSize: 12
-                font.bold: !!(maxClient.activeThread && maxClient.activeThread.plan_mode)
+                font.family: root.theme.font
+                font.pixelSize: 11
                 color: ((maxClient.activeThread && maxClient.activeThread.plan_mode) || planBMouse.pressed) ? "#ffffff" : balloonWin.paperFg
               }
               MouseArea {
@@ -4017,19 +4022,20 @@ Item {
               }
             }
 
-            // Superwhisper Mic pill
+            // Superwhisper Mic button (Platinum beveled)
             Rectangle {
-              width: 32; height: 26; radius: 5
+              width: 30; height: 24; radius: 2
               anchors.verticalCenter: parent.verticalCenter
               color: maxClient.voicePhase === "recording" ? "#d93025"
                 : (maxClient.voicePhase === "processing" ? "#c88a14"
-                : (micBMouse.pressed ? root.theme.highlight : balloonWin.surfaceBg))
-              border.width: 1; border.color: maxClient.voicePhase !== "idle" ? "transparent" : balloonWin.softBorder
+                : (micBMouse.pressed ? root.theme.highlight : balloonWin.platBtnBg))
+              border.width: 1; border.color: balloonWin.paperBorder
+              Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 1; height: 1; color: balloonWin.platBevelTop; visible: maxClient.voicePhase === "idle" && !micBMouse.pressed }
               Text {
                 anchors.centerIn: parent
                 text: maxClient.voicePhase === "recording" ? "●" : "🎤"
                 textFormat: Text.PlainText
-                font.pixelSize: 12
+                font.pixelSize: 11
                 color: maxClient.voicePhase !== "idle" ? "#ffffff" : balloonWin.paperFg
               }
               MouseArea {
@@ -4043,19 +4049,20 @@ Item {
               }
             }
 
-            // Clear button
+            // Clear button (Platinum beveled)
             Rectangle {
               visible: maxClient.messages.length > 0 && !root.thinking
-              width: 52; height: 26; radius: 5
+              width: 50; height: 24; radius: 2
               anchors.verticalCenter: parent.verticalCenter
-              color: clrMouse.pressed ? root.theme.highlight : balloonWin.surfaceBg
-              border.width: 1; border.color: balloonWin.softBorder
+              color: clrMouse.pressed ? root.theme.highlight : balloonWin.platBtnBg
+              border.width: 1; border.color: balloonWin.paperBorder
+              Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 1; height: 1; color: balloonWin.platBevelTop; visible: !clrMouse.pressed }
               Text {
                 anchors.centerIn: parent
                 text: "Clear"
                 textFormat: Text.PlainText
-                font.family: balloonWin.bodyFont
-                font.pixelSize: 12
+                font.family: root.theme.font
+                font.pixelSize: 11
                 color: clrMouse.pressed ? "#ffffff" : balloonWin.paperFg
               }
               MouseArea {
@@ -4070,20 +4077,21 @@ Item {
               }
             }
 
-            Item { width: Math.max(2, parent.width - (maxClient.messages.length > 0 && !root.thinking ? 316 : 258)); height: 1 }
+            Item { width: Math.max(2, parent.width - (maxClient.messages.length > 0 && !root.thinking ? 308 : 252)); height: 1 }
 
-            // Terminal button
+            // Terminal button (Platinum beveled)
             Rectangle {
-              width: 74; height: 26; radius: 5
+              width: 72; height: 24; radius: 2
               anchors.verticalCenter: parent.verticalCenter
-              color: termMouse.pressed ? root.theme.highlight : balloonWin.surfaceBg
-              border.width: 1; border.color: balloonWin.softBorder
+              color: termMouse.pressed ? root.theme.highlight : balloonWin.platBtnBg
+              border.width: 1; border.color: balloonWin.paperBorder
+              Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 1; height: 1; color: balloonWin.platBevelTop; visible: !termMouse.pressed }
               Text {
                 anchors.centerIn: parent
                 text: "Terminal"
                 textFormat: Text.PlainText
-                font.family: balloonWin.bodyFont
-                font.pixelSize: 12
+                font.family: root.theme.font
+                font.pixelSize: 11
                 color: termMouse.pressed ? "#ffffff" : balloonWin.paperFg
               }
               MouseArea {
@@ -4094,19 +4102,27 @@ Item {
               }
             }
 
-            // Primary Ask / Stop accent button
+            // Classic Mac OS 8 double-bordered default Send / Stop button
             Rectangle {
-              width: 68; height: 26; radius: 5
+              width: 66; height: 26; radius: 3
               anchors.verticalCenter: parent.verticalCenter
-              color: root.thinking ? "#d93025" : (askMouse.pressed ? Qt.darker(root.theme.highlight, 1.15) : root.theme.highlight)
-              Text {
-                anchors.centerIn: parent
-                text: root.thinking ? "Stop" : "Send"
-                textFormat: Text.PlainText
-                font.family: balloonWin.bodyFont
-                font.pixelSize: 12
-                font.bold: true
-                color: "#ffffff"
+              color: "transparent"
+              border.width: 1.5
+              border.color: balloonWin.paperBorder
+              Rectangle {
+                anchors.fill: parent; anchors.margins: 2; radius: 2
+                color: root.thinking ? "#d93025" : (askMouse.pressed ? root.theme.highlight : balloonWin.platBtnBg)
+                border.width: 1; border.color: balloonWin.paperBorder
+                Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 1; height: 1; color: balloonWin.platBevelTop; visible: !root.thinking && !askMouse.pressed }
+                Text {
+                  anchors.centerIn: parent
+                  text: root.thinking ? "Stop" : "Ask"
+                  textFormat: Text.PlainText
+                  font.family: root.theme.font
+                  font.pixelSize: 11
+                  font.bold: true
+                  color: (root.thinking || askMouse.pressed) ? "#ffffff" : balloonWin.paperFg
+                }
               }
               MouseArea {
                 id: askMouse

@@ -23,8 +23,8 @@ if [[ ! -f "$HOME/.local/share/icons/hicolor/128x128/apps/mac-max.png" ]]; then
   cp "$PLUGIN_DIR/icons/mac-max.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/mac-max.svg"
   cp "$PLUGIN_DIR/icons/mac-max-128.png" "$HOME/.local/share/icons/hicolor/128x128/apps/mac-max.png"
   cp "$PLUGIN_DIR/icons/mac-max-48.png" "$HOME/.local/share/icons/hicolor/48x48/apps/mac-max.png"
-  sed "s|__HOME__|$HOME|g" "$PLUGIN_DIR/desktop/org.mac.max.desktop.in" > "$HOME/.local/share/applications/org.mac.max.desktop"
-  sed "s|__HOME__|$HOME|g" "$PLUGIN_DIR/desktop/org.quickshell.desktop.in" > "$HOME/.local/share/applications/org.quickshell.desktop"
+  [[ -f "$HOME/.local/share/applications/org.mac.max.desktop" ]] || \
+    sed "s|__HOME__|$HOME|g" "$PLUGIN_DIR/desktop/org.mac.max.desktop.in" > "$HOME/.local/share/applications/org.mac.max.desktop"
   update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
   gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
 fi
