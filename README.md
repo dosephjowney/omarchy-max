@@ -2,6 +2,8 @@
 
 A classic Macintosh Plus desktop companion and full multi-agent **Agent Client Protocol (ACP)** desktop chat UI for [Omarchy](https://omarchy.org/).
 
+![Max Assistant Preview](preview.png)
+
 Max roams your Hyprland desktop, hops onto your dock and floating window titlebars, floats down with a Mary Poppins umbrella or parachute, reacts with live CRT animations to your agent's tool calls, dies of Oregon Trail dysentery when a command crashes, and expands seamlessly from a modern readable speech bubble into a full resizable chat window.
 
 ## Highlights
