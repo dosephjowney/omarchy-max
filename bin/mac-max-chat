@@ -1,18 +1,19 @@
 #!/bin/bash
 # Open, focus, or restore Max's full Mac OS 8 Platinum chat window (works on any theme).
 set -euo pipefail
-PORT="${MAC_MAX_PORT:-47821}"
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/mac-max"
+CURL_CFG="${RUNTIME_DIR}/curl.cfg"
 MODE="${1:-window}"
 
-if ! curl -fsS "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
+if [[ ! -r "$CURL_CFG" ]] || ! curl -fsS -K "$CURL_CFG" "http://localhost/health" >/dev/null 2>&1; then
   systemctl --user start mac-max-daemon.service 2>/dev/null || ("$HOME/.local/bin/mac-max-daemon" >/dev/null 2>&1 &)
-  for _ in {1..20}; do
-    curl -fsS "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1 && break
+  for _ in {1..25}; do
+    [[ -r "$CURL_CFG" ]] && curl -fsS -K "$CURL_CFG" "http://localhost/health" >/dev/null 2>&1 && break
     sleep 0.15
   done
 fi
 
-curl -fsS -X POST "http://127.0.0.1:${PORT}/ui/open" \
+curl -fsS -K "$CURL_CFG" -X POST "http://localhost/ui/open" \
   -H "Content-Type: application/json" \
   -d "{\"mode\":\"${MODE}\"}" >/dev/null
 

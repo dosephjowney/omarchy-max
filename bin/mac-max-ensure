@@ -1,14 +1,15 @@
 #!/bin/bash
-# Self-bootstrapper invoked by Service.qml when Max is installed via `omarchy plugin add`.
-# Starts mac-max-daemon if not already running and installs Max's dock icon on first run.
+# Service helper invoked by Service.qml when Max is enabled in Omarchy shell.
+# Never downloads dependencies; leaves the daemon stopped until explicit setup completes.
 set -euo pipefail
 
 PLUGIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PATH="$HOME/.local/share/mise/shims:$HOME/.local/share/mise/command-wrappers/bin:$HOME/.local/bin:/usr/share/omarchy/bin:/usr/local/bin:/usr/bin:$PATH"
-PORT="${MAC_MAX_PORT:-47821}"
 DAEMON_DIR="$HOME/.local/share/mac-max"
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/mac-max"
+SOCKET_PATH="${MAC_MAX_SOCKET:-${RUNTIME_DIR}/daemon.sock}"
 
-# 1. Install dock/launcher icon & CLI symlinks on first run (idempotent)
+# 1. Install dock/launcher icon & CLI symlinks on first run (never overwrites existing files)
 mkdir -p "$HOME/.local/bin" \
          "$HOME/.local/share/icons/hicolor/scalable/apps" \
          "$HOME/.local/share/icons/hicolor/128x128/apps" \
@@ -29,19 +30,14 @@ if [[ ! -f "$HOME/.local/share/icons/hicolor/128x128/apps/mac-max.png" ]]; then
   gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
 fi
 
-# 2. If daemon is already listening on localhost, nothing more to do!
-if ss -tlnH "sport = :${PORT}" 2>/dev/null | grep -q . || \
-   (exec 3<>"/dev/tcp/127.0.0.1/${PORT}") 2>/dev/null; then
+# 2. Leave the daemon stopped until explicit setup (./install.sh) has created the pinned venv
+if [[ ! -x "$DAEMON_DIR/.venv/bin/python" ]]; then
   exit 0
 fi
 
-# 3. Sync daemon Python environment if needed
-mkdir -p "$DAEMON_DIR/mac_max" "$DAEMON_DIR/adapters"
-cp "$PLUGIN_DIR/daemon/pyproject.toml" "$PLUGIN_DIR/daemon/uv.lock" "$DAEMON_DIR/"
-cp "$PLUGIN_DIR/daemon/mac_max/"*.py "$DAEMON_DIR/mac_max/"
-
-if [[ ! -x "$DAEMON_DIR/.venv/bin/python" ]] && command -v uv >/dev/null 2>&1; then
-  (cd "$DAEMON_DIR" && uv sync --frozen >/dev/null 2>&1 || uv sync >/dev/null 2>&1) || true
+# 3. If the Unix socket is already active, nothing more to do
+if [[ -S "$SOCKET_PATH" ]] && ss -xlnH 2>/dev/null | grep -Fq "$SOCKET_PATH"; then
+  exit 0
 fi
 
 # 4. Start daemon via systemd user unit if installed, else detached background process
@@ -49,6 +45,4 @@ if systemctl --user cat mac-max-daemon.service >/dev/null 2>&1; then
   systemctl --user start mac-max-daemon.service >/dev/null 2>&1 && exit 0
 fi
 
-if [[ -x "$DAEMON_DIR/.venv/bin/python" ]]; then
-  setsid -f env PATH="$PATH" "$DAEMON_DIR/.venv/bin/python" -m mac_max.server >/dev/null 2>&1
-fi
+setsid -f env PATH="$PATH" "$DAEMON_DIR/.venv/bin/python" -m mac_max.server >/dev/null 2>&1

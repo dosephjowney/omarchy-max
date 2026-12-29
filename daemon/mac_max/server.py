@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import os
+import secrets
 import signal
 import subprocess
 from typing import Any
@@ -26,19 +28,47 @@ from .extras import (
 from .md_parser import parse_markdown_blocks
 from .native_sessions import list_native_sessions, load_native_session
 
-DEFAULT_PORT = int(os.environ.get("MAC_MAX_PORT", "47821"))
+def _runtime_dir() -> str:
+    base = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return os.path.join(base, "mac-max")
+
+
+RUNTIME_DIR = _runtime_dir()
+DEFAULT_SOCKET = os.environ.get("MAC_MAX_SOCKET") or os.path.join(RUNTIME_DIR, "daemon.sock")
+TOKEN_PATH = os.path.join(RUNTIME_DIR, "auth.token")
+CURL_CFG_PATH = os.path.join(RUNTIME_DIR, "curl.cfg")
 DAEMON_INFO = os.path.join(DB_DIR, "daemon.json")
 
 
+def _write_restricted(path: str, content: str) -> None:
+    tmp = f"{path}.tmp.{os.getpid()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, content.encode("utf-8"))
+    finally:
+        os.close(fd)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
 class MaxDaemonServer:
-    def __init__(self, port: int = DEFAULT_PORT) -> None:
-        self.port = port
+    def __init__(self, socket_path: str = DEFAULT_SOCKET) -> None:
+        self.socket_path = socket_path
+        self.auth_token = secrets.token_hex(32)
         self.db = MaxDB()
         self.sse_queues: set[asyncio.Queue[tuple[str, dict[str, Any]] | None]] = set()
         self.ui_state: dict[str, bool] = {"balloon_open": False, "window_open": False}
         self.manager = ACPSessionManager(self.db, self.broadcast)
-        self.app = web.Application()
+        self.app = web.Application(middlewares=[self._auth_middleware])
         self._register_routes()
+
+    @web.middleware
+    async def _auth_middleware(self, request: web.Request, handler: Any) -> web.StreamResponse:
+        expected = f"Bearer {self.auth_token}"
+        provided = request.headers.get("Authorization", "")
+        if not hmac.compare_digest(provided, expected):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        return await handler(request)
 
     def _is_max_visible_on_active_workspace(self) -> bool:
         if self.ui_state.get("balloon_open"):
@@ -141,7 +171,7 @@ class MaxDaemonServer:
         return web.json_response(
             {
                 "ok": True,
-                "port": self.port,
+                "socket": self.socket_path,
                 "default_agent": get_default_agent(),
                 "default_workspace": get_default_workspace(),
                 "agents": list_agents_info(),
@@ -493,14 +523,30 @@ class MaxDaemonServer:
         return web.json_response({"ok": True})
 
     async def run(self) -> None:
+        os.makedirs(RUNTIME_DIR, mode=0o700, exist_ok=True)
+        os.chmod(RUNTIME_DIR, 0o700)
+        if os.path.exists(self.socket_path):
+            try:
+                os.unlink(self.socket_path)
+            except OSError:
+                pass
+
         runner = web.AppRunner(self.app)
         await runner.setup()
-        site = web.TCPSite(runner, "127.0.0.1", self.port)
+        site = web.UnixSite(runner, self.socket_path)
         await site.start()
+        os.chmod(self.socket_path, 0o600)
+
+        _write_restricted(TOKEN_PATH, self.auth_token + "\n")
+        _write_restricted(
+            CURL_CFG_PATH,
+            f'unix-socket = "{self.socket_path}"\n'
+            f'header = "Authorization: Bearer {self.auth_token}"\n',
+        )
 
         os.makedirs(DB_DIR, exist_ok=True)
         with open(DAEMON_INFO, "w") as f:
-            json.dump({"port": self.port, "pid": os.getpid()}, f)
+            json.dump({"socket": self.socket_path, "pid": os.getpid()}, f)
 
         stop_event = asyncio.Event()
         loop = asyncio.get_running_loop()
@@ -524,6 +570,12 @@ class MaxDaemonServer:
                 pass
         await self.manager.shutdown()
         await runner.cleanup()
+        for p in (self.socket_path, TOKEN_PATH, CURL_CFG_PATH):
+            try:
+                if os.path.exists(p):
+                    os.unlink(p)
+            except OSError:
+                pass
 
 
 def main() -> None:

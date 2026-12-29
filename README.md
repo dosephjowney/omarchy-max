@@ -30,28 +30,34 @@ Max roams your Hyprland desktop, hops onto your dock and floating window titleba
 
 ## Install
 
-### Option 1 — One-command Omarchy Plugin install (Recommended)
+Max requires an explicit one-time setup to build its pinned Python environment (`daemon/uv.lock`) before the local daemon starts. Installing or enabling the shell plugin alone does **not** download packages or start the daemon automatically.
+
+### Step 1 — Install the Omarchy Shell Plugin
 
 ```bash
 omarchy plugin add https://github.com/dosephjowney/omarchy-max.git --enable
 ```
 
-`Service.qml` automatically bootstraps the bundled ACP Python daemon (`uv`), installs Max's dock icon, and brings Max onto your desktop on first load (`agy`, `opencode`, and `kimi` work natively).
-
-To also enable **`claude`** and **`codex`** ACP adapters explicitly:
+### Step 2 — Run Explicit Daemon Setup (Pinned Lockfiles)
 
 ```bash
-mkdir -p ~/.local/share/mac-max/adapters && cd ~/.local/share/mac-max/adapters
-npm init -y && npm install @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp
-```
-
-### Option 2 — Full manual install (includes `systemd --user` service)
-
-```bash
-git clone https://github.com/dosephjowney/omarchy-max.git
-cd omarchy-max
+cd ~/.config/omarchy/plugins/dosephjowney.max
 ./install.sh
 ```
+
+`./install.sh` installs the Python ACP daemon using `uv sync --frozen` against the reviewed `daemon/uv.lock` (supporting native ACP agents `agy`, `opencode`, and `kimi` out of the box) and enables `mac-max-daemon.service`.
+
+To also install the optional pinned **`claude`** and **`codex`** ACP adapters (via `npm ci --ignore-scripts` against `daemon/adapters/package-lock.json`):
+
+```bash
+./install.sh --with-node-adapters
+```
+
+### Local Security Model
+
+- `mac-max-daemon` listens only on a user-restricted Unix domain socket (`$XDG_RUNTIME_DIR/mac-max/daemon.sock`, directory `0700`, socket `0600`) — no TCP port is opened.
+- Every endpoint requires a per-session random `Authorization: Bearer <token>` header stored in `$XDG_RUNTIME_DIR/mac-max/auth.token` / `curl.cfg` (`0600`) and verified with constant-time comparison (`hmac.compare_digest`).
+- `bin/mac-max-ensure` never downloads packages and leaves the daemon stopped until explicit setup has completed.
 
 ### Forking & Publishing to `plugins.omarchy.org`
 - Update `"id"` and `"author"` in `manifest.json` (e.g. `"<your-github-user>.max"`).

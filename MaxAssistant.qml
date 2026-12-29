@@ -3422,7 +3422,7 @@ Item {
 
           // Quick Prompts Empty State
           Column {
-            visible: maxClient.messages.length === 0 && !root.thinking
+            visible: maxClient.messages.length === 0 && maxClient.liveMessage === null && !root.thinking
             width: parent.width
             spacing: 6
 
@@ -3492,7 +3492,7 @@ Item {
 
           // Modern Readable Chat Message Viewport
           Rectangle {
-            visible: maxClient.messages.length > 0 || root.thinking
+            visible: maxClient.messages.length > 0 || maxClient.liveMessage !== null || root.thinking
             width: parent.width
             height: Math.min(320, Math.max(82, msgFeedCol.implicitHeight + 22))
             radius: 8
@@ -3516,14 +3516,14 @@ Item {
                 spacing: 10
 
                 Repeater {
-                  model: maxClient.messages
+                  model: root.balloonOpen ? maxClient.messages.slice(-8) : []
                   delegate: Rectangle {
                     id: bMsg
                     required property var modelData
                     required property int index
                     readonly property bool isUser: modelData.role === "user"
                     readonly property bool isError: modelData.role === "error"
-                    readonly property bool isStreaming: root.thinking && !isUser && (index === maxClient.messages.length - 1)
+                    readonly property bool isStreaming: false
 
                     width: msgFeedCol.width
                     implicitHeight: bMsgCol.implicitHeight + 16
@@ -3812,6 +3812,59 @@ Item {
                           }
                         }
                       }
+                    }
+                  }
+                }
+
+                // Live streaming message card (updates in-place without rebuilding history)
+                Rectangle {
+                  visible: root.balloonOpen && maxClient.liveMessage !== null
+                  width: msgFeedCol.width
+                  implicitHeight: liveBCol.implicitHeight + 16
+                  radius: 7
+                  color: balloonWin.asstCardBg
+                  border.width: 1
+                  border.color: balloonWin.softBorder
+
+                  Column {
+                    id: liveBCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 9
+                    spacing: 6
+
+                    Row {
+                      width: parent.width
+                      spacing: 6
+                      Text {
+                        text: "Max"
+                        textFormat: Text.PlainText
+                        font.family: balloonWin.bodyFont
+                        font.pixelSize: 11
+                        font.bold: true
+                        color: balloonWin.paperMuted
+                      }
+                      Text {
+                        text: "· thinking…"
+                        textFormat: Text.PlainText
+                        font.family: balloonWin.bodyFont
+                        font.pixelSize: 11
+                        color: balloonWin.paperMuted
+                      }
+                    }
+
+                    TextEdit {
+                      visible: !!(maxClient.liveMessage && (maxClient.liveMessage.content_md || "").length > 0)
+                      width: parent.width
+                      readOnly: true
+                      selectByMouse: true
+                      wrapMode: TextEdit.WordWrap
+                      textFormat: TextEdit.PlainText
+                      text: (maxClient.liveMessage && maxClient.liveMessage.content_md) ? maxClient.liveMessage.content_md : ""
+                      font.family: balloonWin.bodyFont
+                      font.pixelSize: 13
+                      color: balloonWin.paperFg
                     }
                   }
                 }

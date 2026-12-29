@@ -249,11 +249,11 @@ FloatingWindow {
 
   Timer {
     id: scrollDelay
-    interval: 25
+    interval: 90
     repeat: false
     onTriggered: {
-      if (msgFlick.contentHeight > msgFlick.height) {
-        msgFlick.contentY = msgFlick.contentHeight - msgFlick.height
+      if (msgFlick.count > 0 || client.liveMessage !== null) {
+        msgFlick.positionViewAtEnd()
       }
     }
   }
@@ -777,7 +777,7 @@ FloatingWindow {
 
           // Empty state when no messages yet
           Column {
-            visible: client.messages.length === 0
+            visible: client.messages.length === 0 && client.liveMessage === null
             anchors.centerIn: parent
             width: Math.min(parent.width - 48, 420)
             spacing: 10
@@ -815,33 +815,28 @@ FloatingWindow {
             }
           }
 
-          Flickable {
+          ListView {
             id: msgFlick
-            visible: client.messages.length > 0
+            visible: client.messages.length > 0 || client.liveMessage !== null
             anchors.fill: parent
             anchors.margins: 12
-            contentWidth: width
-            contentHeight: msgCol.implicitHeight + 16
+            spacing: 12
+            bottomMargin: 16
             clip: true
+            cacheBuffer: 1400
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            model: win.visible ? client.messages : []
 
-            Column {
-              id: msgCol
+            delegate: Rectangle {
+              id: msgCard
+              required property var modelData
+              required property int index
+              readonly property bool isUser: modelData.role === "user"
+              readonly property bool isError: modelData.role === "error"
+              readonly property bool isLastStreaming: false
+
               width: msgFlick.width - 10
-              spacing: 12
-
-              Repeater {
-                model: client.messages
-                delegate: Rectangle {
-                  id: msgCard
-                  required property var modelData
-                  required property int index
-                  readonly property bool isUser: modelData.role === "user"
-                  readonly property bool isError: modelData.role === "error"
-                  readonly property bool isLastStreaming: client.running && (index === client.messages.length - 1) && !isUser
-
-                  width: msgCol.width
                   implicitHeight: cardInner.implicitHeight + 20
                   radius: 3
                   color: isError ? (theme.dark ? "#132219" : "#16261d")
@@ -1261,6 +1256,131 @@ FloatingWindow {
                         onClicked: client.openInTerminal()
                       }
                     }
+                  }
+                }
+
+            footer: Item {
+              width: msgFlick.width - 10
+              height: client.liveMessage !== null ? (liveCard.implicitHeight + 12) : 0
+              visible: client.liveMessage !== null
+
+              Rectangle {
+                id: liveCard
+                y: 12
+                width: parent.width
+                implicitHeight: liveInner.implicitHeight + 20
+                radius: 3
+                color: win.cardBg
+                border.width: 1
+                border.color: win.subtleBorder
+
+                Column {
+                  id: liveInner
+                  anchors.left: parent.left
+                  anchors.right: parent.right
+                  anchors.top: parent.top
+                  anchors.margins: 10
+                  spacing: 8
+
+                  RowLayout {
+                    width: parent.width
+                    spacing: 6
+                    Text {
+                      text: "Max (" + (client.activeThread ? client.activeThread.agent : client.defaultAgent) + ")"
+                      textFormat: Text.PlainText
+                      font.family: theme.font
+                      font.pixelSize: 11
+                      font.bold: true
+                      color: theme.text
+                    }
+                    Text {
+                      text: client.liveToolStatus.length > 0 ? ("— " + client.liveToolStatus) : "— thinking…"
+                      textFormat: Text.PlainText
+                      font.family: "Monaco"
+                      font.pixelSize: 10
+                      color: win.mutedText
+                      Layout.fillWidth: true
+                      elide: Text.ElideRight
+                    }
+                  }
+
+                  Repeater {
+                    model: (client.liveMessage && client.liveMessage.tool_calls) ? client.liveMessage.tool_calls : []
+                    delegate: Rectangle {
+                      required property var modelData
+                      width: liveInner.width
+                      implicitHeight: liveTcRow.implicitHeight + 10
+                      radius: 2
+                      color: theme.dark ? "#171820" : "#ececf0"
+                      border.width: 1
+                      border.color: win.subtleBorder
+
+                      RowLayout {
+                        id: liveTcRow
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 5
+                        spacing: 6
+                        Text {
+                          text: win.toolIcon(modelData.kind)
+                          textFormat: Text.PlainText
+                          font.pixelSize: 11
+                          color: theme.text
+                        }
+                        Text {
+                          Layout.fillWidth: true
+                          elide: Text.ElideRight
+                          text: modelData.title || modelData.kind || "Tool"
+                          textFormat: Text.PlainText
+                          font.family: "Monaco"
+                          font.pixelSize: 10
+                          font.bold: true
+                          color: theme.text
+                        }
+                        Text {
+                          text: modelData.status === "completed" ? "✓"
+                            : modelData.status === "failed" ? "✗"
+                            : "…"
+                          textFormat: Text.PlainText
+                          font.family: "Monaco"
+                          font.pixelSize: 10
+                          font.bold: true
+                          color: modelData.status === "completed" ? "#46b850"
+                            : modelData.status === "failed" ? "#e03a3e"
+                            : "#d99b1a"
+                        }
+                      }
+                    }
+                  }
+
+                  TextEdit {
+                    visible: !!(client.liveMessage && (client.liveMessage.content_md || "").length > 0)
+                    width: parent.width
+                    readOnly: true
+                    selectByMouse: true
+                    wrapMode: TextEdit.WordWrap
+                    textFormat: TextEdit.PlainText
+                    text: (client.liveMessage && client.liveMessage.content_md) ? client.liveMessage.content_md : ""
+                    font.family: theme.font
+                    font.pixelSize: 12
+                    color: theme.text
+                    selectionColor: theme.highlight
+                    selectedTextColor: "#ffffff"
+                  }
+
+                  Text {
+                    visible: !!(client.liveMessage && !(client.liveMessage.content_md || "").length && (client.liveMessage.thought_text || "").length > 0)
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: (client.liveMessage && client.liveMessage.thought_text) ? client.liveMessage.thought_text : ""
+                    font.family: theme.font
+                    font.pixelSize: 11
+                    font.italic: true
+                    color: win.mutedText
+                    maximumLineCount: 4
+                    elide: Text.ElideRight
                   }
                 }
               }

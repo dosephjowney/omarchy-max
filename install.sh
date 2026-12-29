@@ -1,6 +1,23 @@
 #!/bin/bash
-# Install Max Assistant (ACP multi-agent daemon + Omarchy shell service plugin).
+# Explicit setup for Max Assistant (pinned Python ACP daemon + optional pinned Node ACP adapters).
+# Pass --with-node-adapters to also install pinned Claude Code & Codex ACP adapters via npm ci.
 set -euo pipefail
+
+WITH_NODE_ADAPTERS=0
+for arg in "$@"; do
+  case "$arg" in
+    --with-node-adapters) WITH_NODE_ADAPTERS=1 ;;
+    -h|--help)
+      echo "Usage: $0 [--with-node-adapters]"
+      echo "  --with-node-adapters  Install pinned @agentclientprotocol/claude-agent-acp and codex-acp via npm ci"
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $arg" >&2
+      exit 1
+      ;;
+  esac
+done
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN_DIR="$HOME/.config/omarchy/plugins/dosephjowney.max"
@@ -12,7 +29,7 @@ echo "==> Installing Max Assistant for Omarchy..."
 mkdir -p "$HOME/.local/bin"
 install -m 755 "$REPO_DIR"/bin/mac-max-* "$HOME/.local/bin/"
 
-# 2. Install icons & desktop entries (templated with current $HOME)
+# 2. Install icons & launcher entry (never overwrites existing org.quickshell.desktop)
 mkdir -p "$HOME/.local/share/icons/hicolor/scalable/apps" \
          "$HOME/.local/share/icons/hicolor/128x128/apps" \
          "$HOME/.local/share/icons/hicolor/48x48/apps" \
@@ -23,36 +40,38 @@ cp "$REPO_DIR/icons/mac-max-128.png" "$HOME/.local/share/icons/hicolor/128x128/a
 cp "$REPO_DIR/icons/mac-max-48.png" "$HOME/.local/share/icons/hicolor/48x48/apps/mac-max.png"
 
 sed "s|__HOME__|$HOME|g" "$REPO_DIR/desktop/org.mac.max.desktop.in" > "$HOME/.local/share/applications/org.mac.max.desktop"
-sed "s|__HOME__|$HOME|g" "$REPO_DIR/desktop/org.quickshell.desktop.in" > "$HOME/.local/share/applications/org.quickshell.desktop"
 
 update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
 gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
 
-# 3. Install Python ACP daemon & venv via uv
+# 3. Install Python ACP daemon & pinned venv via uv sync --frozen
 mkdir -p "$DAEMON_DIR/mac_max" "$DAEMON_DIR/adapters"
 cp "$REPO_DIR/daemon/pyproject.toml" "$REPO_DIR/daemon/uv.lock" "$DAEMON_DIR/"
 cp "$REPO_DIR/daemon/mac_max/"*.py "$DAEMON_DIR/mac_max/"
 
 if command -v uv >/dev/null 2>&1; then
-  echo "==> Syncing Python ACP environment with uv..."
-  (cd "$DAEMON_DIR" && uv sync --frozen 2>/dev/null || uv sync)
+  echo "==> Syncing pinned Python ACP environment with uv (--frozen)..."
+  (cd "$DAEMON_DIR" && uv sync --frozen)
 else
-  echo "WARNING: 'uv' not found on PATH. Install uv and run: (cd $DAEMON_DIR && uv sync)"
+  echo "ERROR: 'uv' not found on PATH. Install uv and re-run ./install.sh." >&2
+  exit 1
 fi
 
-# 4. Install optional ACP Node adapters for Claude Code & Codex (if npm is available)
-if command -v npm >/dev/null 2>&1; then
-  echo "==> Installing ACP adapters for Claude Code & Codex..."
-  (
-    cd "$DAEMON_DIR/adapters"
-    [[ -f package.json ]] || npm init -y >/dev/null
-    npm install --no-audit --no-fund @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp
-  )
+# 4. Optional pinned Node ACP adapters for Claude Code & Codex (opt-in only)
+cp "$REPO_DIR/daemon/adapters/package.json" "$REPO_DIR/daemon/adapters/package-lock.json" "$DAEMON_DIR/adapters/"
+if [[ "$WITH_NODE_ADAPTERS" -eq 1 ]]; then
+  if command -v npm >/dev/null 2>&1; then
+    echo "==> Installing pinned ACP adapters for Claude Code & Codex (npm ci --ignore-scripts)..."
+    (cd "$DAEMON_DIR/adapters" && npm ci --ignore-scripts --no-audit --no-fund)
+  else
+    echo "ERROR: --with-node-adapters requested, but 'npm' was not found on PATH." >&2
+    exit 1
+  fi
 else
-  echo "NOTE: 'npm' not found; skipping optional claude-agent-acp / codex-acp adapters (native ACP agents like agy, opencode, kimi still work)."
+  echo "==> Skipping optional Node ACP adapters (re-run with --with-node-adapters for Claude/Codex)."
 fi
 
-# 5. Install & start systemd user daemon
+# 5. Install & start systemd user daemon (binds user-restricted 0600 Unix socket with Bearer auth)
 mkdir -p "$HOME/.config/systemd/user"
 cp "$REPO_DIR/systemd/mac-max-daemon.service" "$HOME/.config/systemd/user/mac-max-daemon.service"
 systemctl --user daemon-reload

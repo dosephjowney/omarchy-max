@@ -7,7 +7,8 @@ Item {
   id: client
   visible: false
 
-  property string baseUrl: "http://127.0.0.1:47821"
+  readonly property string runtimeDir: (Quickshell.env("XDG_RUNTIME_DIR") || "/run/user/1000") + "/mac-max"
+  readonly property string curlCfgPath: runtimeDir + "/curl.cfg"
   property bool connected: false
   property string defaultAgent: "agy"
   property string defaultWorkspace: Quickshell.env("HOME") + "/Work"
@@ -33,6 +34,7 @@ Item {
   property string activeThreadId: ""
   property var activeThread: null
   property var messages: []
+  property var liveMessage: null
   property var sessionMeta: ({ commands: [], modes: [], current_mode_id: "", config_options: [] })
 
   // Shared draft & UI handoff state between speech balloon and full Platinum window
@@ -51,33 +53,62 @@ Item {
   signal openWindowRequested(string mode, string threadId)
   signal scrollNeeded()
 
+  Component {
+    id: reqProcComp
+    Process {
+      id: rproc
+      property var callback: null
+      property bool _exited: false
+      property bool _streamDone: false
+      property string _captured: ""
+
+      function finishIfReady() {
+        if (!_exited || !_streamDone) return
+        var raw = _captured
+        var nl = raw.lastIndexOf("\n")
+        var bodyStr = nl >= 0 ? raw.slice(0, nl) : ""
+        var codeStr = nl >= 0 ? raw.slice(nl + 1).trim() : raw.trim()
+        var status = parseInt(codeStr, 10) || 0
+        var ok = (status >= 200 && status < 300)
+        var parsed = null
+        try { if (bodyStr) parsed = JSON.parse(bodyStr) } catch (e) {}
+        if (rproc.callback) {
+          var fn = rproc.callback
+          rproc.callback = null
+          fn(ok, parsed, status, bodyStr)
+        }
+        rproc.destroy()
+      }
+
+      stdout: StdioCollector {
+        onStreamFinished: {
+          rproc._captured = text || ""
+          rproc._streamDone = true
+          rproc.finishIfReady()
+        }
+      }
+      onExited: function() {
+        rproc._exited = true
+        rproc.finishIfReady()
+      }
+    }
+  }
+
   function req(method, path, body, cb) {
-    var xhr = new XMLHttpRequest()
-    xhr.open(method, baseUrl + path)
-    xhr.setRequestHeader("Accept", "application/json")
+    var args = ["curl", "-sS", "-K", curlCfgPath, "-w", "\n%{http_code}", "-X", method, "-H", "Accept: application/json"]
     if (body !== null && body !== undefined) {
-      xhr.setRequestHeader("Content-Type", "application/json")
+      args.push("-H", "Content-Type: application/json", "--data-raw", JSON.stringify(body))
     }
-    xhr.onreadystatechange = function() {
-      if (xhr.readyState !== XMLHttpRequest.DONE) return
-      var ok = (xhr.status >= 200 && xhr.status < 300)
-      var parsed = null
-      try {
-        if (xhr.responseText) parsed = JSON.parse(xhr.responseText)
-      } catch (e) {}
-      if (cb) cb(ok, parsed, xhr.status, xhr.responseText)
-    }
-    try {
-      xhr.send(body !== null && body !== undefined ? JSON.stringify(body) : null)
-    } catch (e) {
-      if (cb) cb(false, null, 0, String(e))
-    }
+    args.push("http://localhost" + path)
+    var p = reqProcComp.createObject(client, { command: args, callback: cb || null })
+    if (p) p.running = true
+    else if (cb) cb(false, null, 0, "spawn failed")
   }
 
   function recomputeSummary() {
     var isRun = !!(activeThread && activeThread.status === "running")
     running = isRun
-    var lastAsst = null
+    var lastAsst = liveMessage || null
     var lastUsr = null
     for (var i = messages.length - 1; i >= 0; i--) {
       var m = messages[i]
@@ -298,6 +329,7 @@ Item {
       if (ok && data && data.thread) {
         activeThreadId = data.thread.id
         activeThread = data.thread
+        liveMessage = null
         if (data.detail && data.detail.messages) {
           messages = data.detail.messages
         } else {
@@ -323,6 +355,7 @@ Item {
       activeThreadId = ""
       activeThread = null
       messages = []
+      liveMessage = null
       recomputeSummary()
       if (cb) cb(true)
       return
@@ -331,7 +364,14 @@ Item {
     req("GET", "/threads/" + threadId, null, function(ok, data) {
       if (ok && data) {
         activeThread = data.thread
-        messages = data.messages || []
+        var allMsgs = data.messages || []
+        if (data.thread && data.thread.status === "running" && allMsgs.length > 0 && allMsgs[allMsgs.length - 1].role === "assistant") {
+          liveMessage = allMsgs[allMsgs.length - 1]
+          messages = allMsgs.slice(0, allMsgs.length - 1)
+        } else {
+          liveMessage = null
+          messages = allMsgs
+        }
         sessionMeta = data.session_meta || { commands: [], modes: [], current_mode_id: "", config_options: [] }
         planReadyToApprove = !!(data.thread && data.thread.plan_mode && messages.length > 0 && messages[messages.length - 1].role === "assistant" && data.thread.status !== "running")
         recomputeSummary()
@@ -355,6 +395,7 @@ Item {
         activeThreadId = data.thread.id
         activeThread = data.thread
         messages = []
+        liveMessage = null
         recomputeSummary()
         refreshThreads()
       }
@@ -385,6 +426,7 @@ Item {
           activeThreadId = ""
           activeThread = null
           messages = []
+          liveMessage = null
           recomputeSummary()
         }
         refreshThreads()
@@ -490,6 +532,7 @@ Item {
     activeThreadId = ""
     activeThread = null
     messages = []
+    liveMessage = null
     recomputeSummary()
   }
 
@@ -554,6 +597,7 @@ Item {
         activeThreadId = ""
         activeThread = null
         messages = []
+        liveMessage = null
         recomputeSummary()
       }
       return
@@ -562,67 +606,54 @@ Item {
       upsertThreadList(data.thread)
       if (data.thread.id === activeThreadId) {
         activeThread = data.thread
-        var arr = messages.slice()
-        if (data.user_message) arr.push(data.user_message)
-        if (data.assistant_message) arr.push(data.assistant_message)
-        messages = arr
+        if (data.user_message) {
+          var arr = messages.slice()
+          arr.push(data.user_message)
+          messages = arr
+        }
+        liveMessage = data.assistant_message || null
         recomputeSummary()
         scrollNeeded()
       }
       return
     }
     if (evName === "message_delta" && data.thread_id === activeThreadId) {
-      var arr2 = messages.slice()
-      for (var i = arr2.length - 1; i >= 0; i--) {
-        if (arr2[i].id === data.message_id) {
-          var copy = Object.assign({}, arr2[i])
-          copy.content_md = data.content_md || ""
-          if (data.blocks !== null && data.blocks !== undefined) copy.blocks = data.blocks
-          arr2[i] = copy
-          break
-        }
+      if (liveMessage && liveMessage.id === data.message_id) {
+        var copy = Object.assign({}, liveMessage)
+        copy.content_md = data.content_md || ""
+        if (data.blocks !== null && data.blocks !== undefined) copy.blocks = data.blocks
+        liveMessage = copy
+        recomputeSummary()
+        scrollNeeded()
       }
-      messages = arr2
-      recomputeSummary()
-      scrollNeeded()
       return
     }
     if (evName === "thought_delta" && data.thread_id === activeThreadId) {
-      var arrT = messages.slice()
-      for (var ti = arrT.length - 1; ti >= 0; ti--) {
-        if (arrT[ti].id === data.message_id) {
-          var copyT = Object.assign({}, arrT[ti])
-          copyT.thought_text = data.thought_text || ""
-          arrT[ti] = copyT
-          break
-        }
+      if (liveMessage && liveMessage.id === data.message_id) {
+        var copyT = Object.assign({}, liveMessage)
+        copyT.thought_text = data.thought_text || ""
+        liveMessage = copyT
       }
-      messages = arrT
       return
     }
     if (evName === "tool_call" && data.thread_id === activeThreadId && data.tool) {
-      var arr3 = messages.slice()
-      for (var j = arr3.length - 1; j >= 0; j--) {
-        if (arr3[j].id === data.message_id) {
-          var copy2 = Object.assign({}, arr3[j])
-          var tlist = (copy2.tool_calls || []).slice()
-          var replaced = false
-          for (var k = 0; k < tlist.length; k++) {
-            if (tlist[k].tool_call_id === data.tool.tool_call_id) {
-              tlist[k] = data.tool
-              replaced = true
-              break
-            }
+      if (liveMessage && liveMessage.id === data.message_id) {
+        var copy2 = Object.assign({}, liveMessage)
+        var tlist = (copy2.tool_calls || []).slice()
+        var replaced = false
+        for (var k = 0; k < tlist.length; k++) {
+          if (tlist[k].tool_call_id === data.tool.tool_call_id) {
+            tlist[k] = data.tool
+            replaced = true
+            break
           }
-          if (!replaced) tlist.push(data.tool)
-          copy2.tool_calls = tlist
-          arr3[j] = copy2
-          break
         }
+        if (!replaced) tlist.push(data.tool)
+        copy2.tool_calls = tlist
+        liveMessage = copy2
+        recomputeSummary()
+        scrollNeeded()
       }
-      messages = arr3
-      recomputeSummary()
-      scrollNeeded()
       return
     }
     if (evName === "commands_update" && data.thread_id === activeThreadId) {
@@ -640,20 +671,35 @@ Item {
       if (data.thread.id === activeThreadId) {
         activeThread = data.thread
         planReadyToApprove = (!isErr && !isCancel && !!data.in_plan_mode)
-        var arr4 = messages.slice()
-        for (var m = arr4.length - 1; m >= 0; m--) {
-          if (arr4[m].id === data.message_id) {
-            var copy3 = Object.assign({}, arr4[m])
-            if (isErr) copy3.role = "error"
-            if (data.exit_code !== undefined) copy3.exit_code = data.exit_code
-            copy3.content_md = data.content_md || copy3.content_md
-            if (data.blocks) copy3.blocks = data.blocks
-            if (data.thought_text !== undefined) copy3.thought_text = data.thought_text
-            arr4[m] = copy3
-            break
+        var finalized = null
+        if (liveMessage && liveMessage.id === data.message_id) {
+          finalized = Object.assign({}, liveMessage)
+          if (isErr) finalized.role = "error"
+          if (data.exit_code !== undefined) finalized.exit_code = data.exit_code
+          finalized.content_md = data.content_md || finalized.content_md || ""
+          if (data.blocks) finalized.blocks = data.blocks
+          if (data.thought_text !== undefined) finalized.thought_text = data.thought_text
+          liveMessage = null
+          var arr4 = messages.slice()
+          arr4.push(finalized)
+          messages = arr4
+        } else {
+          liveMessage = null
+          var arr5 = messages.slice()
+          for (var m = arr5.length - 1; m >= 0; m--) {
+            if (arr5[m].id === data.message_id) {
+              var copy3 = Object.assign({}, arr5[m])
+              if (isErr) copy3.role = "error"
+              if (data.exit_code !== undefined) copy3.exit_code = data.exit_code
+              copy3.content_md = data.content_md || copy3.content_md
+              if (data.blocks) copy3.blocks = data.blocks
+              if (data.thought_text !== undefined) copy3.thought_text = data.thought_text
+              arr5[m] = copy3
+              break
+            }
           }
+          messages = arr5
         }
-        messages = arr4
         recomputeSummary()
         scrollNeeded()
         if (windowOpen && data.thread.unread) {
@@ -664,10 +710,10 @@ Item {
     }
   }
 
-  // Persistent NDJSON event stream using curl -sN (single-line JSON per event, auto-reconnects)
+  // Persistent NDJSON event stream using authenticated Unix-socket curl -sN (auto-reconnects)
   Process {
     id: sseProc
-    command: ["curl", "-sN", "--no-buffer", client.baseUrl + "/stream"]
+    command: ["curl", "-sN", "--no-buffer", "-K", client.curlCfgPath, "http://localhost/stream"]
     stdout: SplitParser {
       splitMarker: "\n"
       onRead: function(line) {

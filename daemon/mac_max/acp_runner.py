@@ -201,7 +201,9 @@ class LiveSession:
     current_message_id: str = ""
     current_text: str = ""
     current_thought: str = ""
+    last_text_flush: float = 0.0
     last_block_flush: float = 0.0
+    last_thought_flush: float = 0.0
     available_commands: list[dict[str, str]] = field(default_factory=list)
     modes: list[dict[str, str]] = field(default_factory=list)
     current_mode_id: str = ""
@@ -225,8 +227,11 @@ class _MaxACPClient(acp.Client):
                 return
             s.current_text += chunk
             now = time.time()
+            if now - s.last_text_flush < 0.12:
+                return
+            s.last_text_flush = now
             blocks = None
-            if now - s.last_block_flush >= 0.18:
+            if now - s.last_block_flush >= 0.28:
                 blocks = parse_markdown_blocks(s.current_text)
                 s.last_block_flush = now
             await self.manager.emit(
@@ -246,12 +251,16 @@ class _MaxACPClient(acp.Client):
             if not chunk or not s.current_message_id:
                 return
             s.current_thought += chunk
+            now = time.time()
+            if now - s.last_thought_flush < 0.25:
+                return
+            s.last_thought_flush = now
             await self.manager.emit(
                 "thought_delta",
                 {
                     "thread_id": s.thread_id,
                     "message_id": s.current_message_id,
-                    "thought_text": s.current_thought,
+                    "thought_text": s.current_thought[-600:],
                 },
             )
             return
@@ -259,6 +268,18 @@ class _MaxACPClient(acp.Client):
         if isinstance(update, (ToolCallStart, ToolCallProgress)):
             if not s.current_message_id:
                 return
+            if s.current_text and (time.time() - s.last_text_flush >= 0.02):
+                s.last_text_flush = time.time()
+                await self.manager.emit(
+                    "message_delta",
+                    {
+                        "thread_id": s.thread_id,
+                        "message_id": s.current_message_id,
+                        "delta": "",
+                        "content_md": s.current_text,
+                        "blocks": parse_markdown_blocks(s.current_text),
+                    },
+                )
             tc_id = str(getattr(update, "tool_call_id", "") or "tool")
             title = str(getattr(update, "title", None) or getattr(update, "name", None) or "")
             raw_kind = getattr(update, "kind", None)
