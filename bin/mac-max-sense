@@ -5,12 +5,44 @@ Trash count, active music/audio status, and Omarchy's default agent.
 """
 import json
 import os
+import socket
 import subprocess
 
 
-def run_json(cmd):
+def _hypr_socket_path():
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    xdg = os.environ.get("XDG_RUNTIME_DIR")
+    if sig and xdg:
+        path = os.path.join(xdg, "hypr", sig, ".socket.sock")
+        if os.path.exists(path):
+            return path
+    return None
+
+
+def hypr_json(cmd_name):
+    sock_path = _hypr_socket_path()
+    if sock_path:
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(1.5)
+                s.connect(sock_path)
+                s.sendall(f"j/{cmd_name}".encode("utf-8"))
+                chunks = []
+                while True:
+                    chunk = s.recv(65536)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+            return json.loads(b"".join(chunks).decode("utf-8"))
+        except Exception:
+            pass
     try:
-        out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=1.5)
+        out = subprocess.check_output(
+            ["hyprctl", cmd_name, "-j"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=1.5,
+        )
         return json.loads(out)
     except Exception:
         return None
@@ -27,18 +59,22 @@ def main():
         "hidden": os.path.exists(os.path.join(home, ".local/state/omarchy/mac-max-hidden")),
     }
 
-    # 1. Default agent
+    # 1. Default agent (read config file directly to avoid spawning a subprocess)
+    agent_read = False
     try:
-        a = subprocess.check_output(["omarchy-default-agent"], text=True, stderr=subprocess.DEVNULL, timeout=1).strip()
-        if a:
-            res["agent"] = a
-    except Exception:
+        with open(os.path.join(home, ".config/omarchy/defaults/agent")) as f:
+            a = f.read().strip()
+            if a:
+                res["agent"] = a
+                agent_read = True
+    except OSError:
+        pass
+    if not agent_read:
         try:
-            with open(os.path.join(home, ".config/omarchy/defaults/agent")) as f:
-                a = f.read().strip()
-                if a:
-                    res["agent"] = a
-        except OSError:
+            a = subprocess.check_output(["omarchy-default-agent"], text=True, stderr=subprocess.DEVNULL, timeout=1).strip()
+            if a:
+                res["agent"] = a
+        except Exception:
             pass
 
     # 2. Live Trash count
@@ -48,9 +84,9 @@ def main():
     except OSError:
         res["trashCount"] = 0
 
-    # 3. Screen height + Dock bounds from hyprctl layers
+    # 3. Screen height + Dock bounds from Hyprland IPC
     screen_h = 900
-    layers = run_json(["hyprctl", "layers", "-j"])
+    layers = hypr_json("layers")
     if isinstance(layers, dict):
         for _mon, mdata in layers.items():
             levels = (mdata or {}).get("levels", {})
@@ -69,9 +105,9 @@ def main():
             break
 
     # 4. Active workspace floating window titlebars (standable roofs!)
-    active_ws = run_json(["hyprctl", "activeworkspace", "-j"])
+    active_ws = hypr_json("activeworkspace")
     ws_id = active_ws.get("id") if isinstance(active_ws, dict) else None
-    clients = run_json(["hyprctl", "clients", "-j"])
+    clients = hypr_json("clients")
     if isinstance(clients, list):
         for c in clients:
             if not c.get("mapped") or c.get("hidden") or not c.get("floating"):

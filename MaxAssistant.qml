@@ -218,7 +218,7 @@ Item {
 
   // Poll desktop awareness (faster while perched on a floating window so closing it triggers Wile E. Coyote promptly!)
   Timer {
-    interval: root.onWindowRoof ? 450 : 2000
+    interval: root.onWindowRoof ? 1000 : 4000
     running: root.theme.active
     repeat: true
     triggeredOnStart: true
@@ -313,10 +313,10 @@ Item {
     }
   }
 
-  // Lightweight live cursor position check (180ms) for nearby eye-tracking!
+  // Lightweight live cursor position check (adaptive interval: faster when pointer is near Max)
   Timer {
-    interval: 180
-    running: maxWin.visible && !root.balloonOpen && !root.draggingMax
+    interval: root.cursorNear ? 250 : 650
+    running: maxWin.visible && !root.balloonOpen && !root.draggingMax && !maxClient.windowOpen && root.activity !== "nap"
     repeat: true
     onTriggered: cursorProc.running = true
   }
@@ -782,7 +782,8 @@ Item {
   }
 
   // =========================================================================
-  // 1. Max Character Desktop Window (full-screen pass-through, smooth 2D drag & toss!)
+  // 1. Max Character Desktop Window (compact 184x204 layer-shell surface normally;
+  //    expands to full-screen only during active drag for smooth 1:1 2D toss!)
   // =========================================================================
   PanelWindow {
     id: maxWin
@@ -793,11 +794,25 @@ Item {
     WlrLayershell.layer: WlrLayer.Top
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 
+    readonly property int winLeft: root.draggingMax
+      ? 0
+      : Math.max(0, Math.min(Math.max(0, Math.round(root.screenW) - 184), Math.round(root.maxX - 44)))
+    readonly property int winBottom: root.draggingMax
+      ? 0
+      : Math.max(0, Math.min(Math.max(0, Math.round(root.screenH) - 204), Math.round(root.maxY - 36)))
+    readonly property bool isFullScreen: width >= root.screenW - 2
+
     anchors {
-      top: true
+      top: root.draggingMax
       bottom: true
       left: true
-      right: true
+      right: root.draggingMax
+    }
+    implicitWidth: 184
+    implicitHeight: 204
+    margins {
+      left: winLeft
+      bottom: winBottom
     }
 
     // Idle: only Max's 96x112 box takes pointer input; while dragging: full-screen capture!
@@ -810,8 +825,8 @@ Item {
 
     Item {
       id: maxBox
-      x: Math.round(root.maxX)
-      y: Math.round((maxWin.height > 0 ? maxWin.height : root.screenH) - root.maxY - height)
+      x: Math.round(root.maxX) - maxWin.winLeft
+      y: Math.round((maxWin.height > 0 ? maxWin.height : (root.draggingMax ? root.screenH : 204)) - (root.maxY - maxWin.winBottom) - height)
       width: 96
       height: 112
 
@@ -838,12 +853,45 @@ Item {
       property real pongVx: 1.35
       property real pongVy: 0.95
 
+      // 3-tier adaptive frame rate: ~24fps for motion/gags, ~12fps while thinking, ~8fps when calm/idle.
+      readonly property int targetIntervalMs: (root.draggingMax
+        || root.airborne
+        || root.flightMode !== ""
+        || root.landingSquash > 0
+        || root.crashDust > 0
+        || root.balloonPopFlash > 0
+        || (root.audioPlaying && root.activity !== "nap" && root.activity !== "dysentery")
+        || (!root.thinking
+            && root.activity !== "idle"
+            && root.activity !== "sit"
+            && root.activity !== "nap"
+            && root.activity !== "sunglasses"
+            && root.activity !== "coffee"
+            && root.activity !== "curious"
+            && root.activity !== "petted"
+            && root.activity !== "sadmac"
+            && root.activity !== "bsod"
+            && root.activity !== "dysentery"
+            && root.activity !== "sniff_trash"))
+        ? 42
+        : (root.thinking ? 83 : 125)
+
       Timer {
-        interval: 33 // ~30fps
+        id: animTimer
+        property double lastTickMs: 0
+        interval: maxCanvas.targetIntervalMs
         running: maxWin.visible
         repeat: true
+        onRunningChanged: {
+          if (running) lastTickMs = Date.now()
+        }
         onTriggered: {
-          var dt = 0.033
+          var nowMs = Date.now()
+          var dt = lastTickMs > 0
+            ? Math.min(0.15, Math.max(0.016, (nowMs - lastTickMs) / 1000.0))
+            : (interval / 1000.0)
+          lastTickMs = nowMs
+          var frameScale = dt / 0.033
           maxCanvas.tick += dt
           root.activityElapsed += dt
 
@@ -859,8 +907,8 @@ Item {
 
           // Update Mini Pong ball when playing CRT Pong
           if (root.activity === "pong") {
-            maxCanvas.pongBx += maxCanvas.pongVx
-            maxCanvas.pongBy += maxCanvas.pongVy
+            maxCanvas.pongBx += maxCanvas.pongVx * frameScale
+            maxCanvas.pongBy += maxCanvas.pongVy * frameScale
             if (maxCanvas.pongBx < 30 || maxCanvas.pongBx > 60) maxCanvas.pongVx = -maxCanvas.pongVx
             if (maxCanvas.pongBy < 37 || maxCanvas.pongBy > 60) maxCanvas.pongVy = -maxCanvas.pongVy
           }
@@ -868,7 +916,7 @@ Item {
           // 2D jump, throw, silly flights, Wile E. Coyote hang-time, wall/ceiling bounce & gravity physics
           if (root.draggingMax) {
             // Smooth pendulum tilt decay while held still
-            root.dragTilt *= 0.80
+            root.dragTilt *= Math.pow(0.80, frameScale)
           } else if (root.activity === "coyote" && !root.airborne) {
             // Classic Wile E. Coyote delayed fall: oblivious -> looks down -> YIKES! -> PLUMMET!
             var cEl = root.activityElapsed
@@ -1407,8 +1455,9 @@ Item {
             gx = Math.max(-2.6, Math.min(2.6, (root.cursorX - mx) / 48.0))
             gy = Math.max(-1.8, Math.min(2.0, (root.cursorY - my) / 48.0))
           }
-          maxCanvas.lookX += (gx - maxCanvas.lookX) * 0.24
-          maxCanvas.lookY += (gy - maxCanvas.lookY) * 0.24
+          var gazeLerp = Math.min(1.0, 0.24 * frameScale)
+          maxCanvas.lookX += (gx - maxCanvas.lookX) * gazeLerp
+          maxCanvas.lookY += (gy - maxCanvas.lookY) * gazeLerp
 
           maxCanvas.requestPaint()
         }
@@ -1445,6 +1494,11 @@ Item {
         var roboting    = (act === "robot") && !root.thinking && !root.draggingMax && !root.airborne
         var sleeping  = (act === "nap") && !root.thinking && !root.balloonOpen && !root.draggingMax
         var hopping   = (act === "hop" || act === "celebrate") && !root.draggingMax
+        var dUmbrella  = (root.descentMode === "umbrella") && root.airborne && !root.draggingMax
+        var dParachute = (root.descentMode === "parachute") && root.airborne && !root.draggingMax
+        var dGlider    = (root.descentMode === "glider") && root.airborne && !root.draggingMax
+        var dCape      = (root.descentMode === "cape") && root.airborne && !root.draggingMax
+        var descending = dUmbrella || dParachute || dGlider || dCape
         var shades    = (act === "sunglasses" || moonwalking || dCape) && !root.thinking && !root.draggingMax
         var floppying = (act === "floppy") && !root.thinking && !root.draggingMax
         var knocking  = (act === "knock") && !root.thinking && !root.draggingMax
@@ -1486,11 +1540,6 @@ Item {
         var coptering  = (root.flightMode === "helicopter") && !root.draggingMax
         var rocketing  = (root.flightMode === "rocket") && !root.draggingMax
         var ballooning = (root.flightMode === "balloons") && !root.draggingMax
-        var dUmbrella  = (root.descentMode === "umbrella") && root.airborne && !root.draggingMax
-        var dParachute = (root.descentMode === "parachute") && root.airborne && !root.draggingMax
-        var dGlider    = (root.descentMode === "glider") && root.airborne && !root.draggingMax
-        var dCape      = (root.descentMode === "cape") && root.airborne && !root.draggingMax
-        var descending = dUmbrella || dParachute || dGlider || dCape
         var dark      = root.theme.dark
 
         // Expressive body bob, squash-and-stretch, and tilt!
@@ -2989,7 +3038,10 @@ Item {
         property double lastPetMs: 0
 
         function screenPt(mouse) {
-          return maxMouse.mapToItem(maxWin.contentItem, mouse.x, mouse.y)
+          var pt = maxMouse.mapToItem(maxWin.contentItem, mouse.x, mouse.y)
+          if (maxWin.isFullScreen) return pt
+          var winTop = root.screenH - maxWin.winBottom - (maxWin.height > 0 ? maxWin.height : 204)
+          return Qt.point(maxWin.winLeft + pt.x, winTop + pt.y)
         }
 
         function releaseDrag(doThrow) {
@@ -3068,6 +3120,7 @@ Item {
               root.theme.playSound("windowshade-up", "0.18")
             }
             if (movedEnough) {
+              if (!maxWin.isFullScreen) return
               var winH = maxWin.height > 0 ? maxWin.height : root.screenH
               var prevX = root.maxX
               root.maxX = Math.max(root.minX, Math.min(root.maxAllowedX, pt.x - grabOffsetX))

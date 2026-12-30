@@ -33,6 +33,26 @@ FloatingWindow {
   property real menuY: 60
   property string renamingThreadId: ""
   property string copiedCodeKey: ""
+  property bool runningPulse: false
+  readonly property bool anyThreadRunning: {
+    if (client.running) return true
+    var list = client.threads || []
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].status === "running") return true
+    }
+    return false
+  }
+
+  // Classic ~2Hz blink for running thread dots (avoids 60fps full-window QSG repaints).
+  Timer {
+    interval: 550
+    running: win.visible && win.anyThreadRunning
+    repeat: true
+    onRunningChanged: {
+      if (!running) win.runningPulse = false
+    }
+    onTriggered: win.runningPulse = !win.runningPulse
+  }
 
   function startNewChat() {
     var ag = client.activeThread ? client.activeThread.agent : client.defaultAgent
@@ -243,7 +263,7 @@ FloatingWindow {
   Connections {
     target: client
     function onScrollNeeded() {
-      scrollDelay.restart()
+      if (win.visible) scrollDelay.restart()
     }
   }
 
@@ -670,7 +690,7 @@ FloatingWindow {
                   anchors.rightMargin: 5
                   spacing: 5
 
-                  // Live status dot (pulses when running!)
+                  // Live status dot (blinks at ~2Hz when running)
                   Rectangle {
                     id: statusDot
                     width: 8; height: 8; radius: 4
@@ -681,13 +701,7 @@ FloatingWindow {
                       : "transparent"
                     border.width: (!sideRow.th || (sideRow.th.status === "idle" && !sideRow.th.unread)) ? 0 : 1
                     border.color: sideRow.selected ? "#ffffff" : "#181818"
-
-                    SequentialAnimation on opacity {
-                      running: !!(sideRow.th && sideRow.th.status === "running")
-                      loops: Animation.Infinite
-                      NumberAnimation { from: 1.0; to: 0.3; duration: 480 }
-                      NumberAnimation { from: 0.3; to: 1.0; duration: 480 }
-                    }
+                    opacity: (sideRow.th && sideRow.th.status === "running" && win.runningPulse) ? 0.35 : 1.0
                   }
 
                   ColumnLayout {

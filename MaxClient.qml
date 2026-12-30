@@ -40,6 +40,35 @@ Item {
   property var activeThread: null
   property var messages: []
   property var liveMessage: null
+  // Coalesce high-frequency streaming delta events to ~13Hz so QML doesn't re-layout on every token.
+  property var _pendingDelta: null
+  Timer {
+    id: deltaFlushTimer
+    interval: 75
+    repeat: false
+    onTriggered: client.flushPendingDelta()
+  }
+
+  function flushPendingDelta() {
+    var p = _pendingDelta
+    _pendingDelta = null
+    deltaFlushTimer.stop()
+    if (!p || !liveMessage || liveMessage.id !== p.message_id) return
+    var copy = Object.assign({}, liveMessage)
+    if (p.hasContent) copy.content_md = p.content_md
+    if (p.hasBlocks) copy.blocks = p.blocks
+    if (p.hasThought) copy.thought_text = p.thought_text
+    liveMessage = copy
+    if (p.hasContent || p.hasBlocks) {
+      recomputeSummary()
+      scrollNeeded()
+    }
+  }
+
+  function clearPendingDelta() {
+    _pendingDelta = null
+    deltaFlushTimer.stop()
+  }
   property bool hasMoreMessages: false
   property bool loadingOlderMessages: false
   property int totalMessages: 0
@@ -847,24 +876,32 @@ Item {
     }
     if (evName === "message_delta" && data.thread_id === activeThreadId) {
       if (liveMessage && liveMessage.id === data.message_id) {
-        var copy = Object.assign({}, liveMessage)
-        copy.content_md = data.content_md || ""
-        if (data.blocks !== null && data.blocks !== undefined) copy.blocks = data.blocks
-        liveMessage = copy
-        recomputeSummary()
-        scrollNeeded()
+        if (!_pendingDelta || _pendingDelta.message_id !== data.message_id) {
+          _pendingDelta = { message_id: data.message_id, hasContent: false, hasBlocks: false, hasThought: false }
+        }
+        _pendingDelta.hasContent = true
+        _pendingDelta.content_md = data.content_md || ""
+        if (data.blocks !== null && data.blocks !== undefined) {
+          _pendingDelta.hasBlocks = true
+          _pendingDelta.blocks = data.blocks
+        }
+        if (!deltaFlushTimer.running) deltaFlushTimer.start()
       }
       return
     }
     if (evName === "thought_delta" && data.thread_id === activeThreadId) {
       if (liveMessage && liveMessage.id === data.message_id) {
-        var copyT = Object.assign({}, liveMessage)
-        copyT.thought_text = data.thought_text || ""
-        liveMessage = copyT
+        if (!_pendingDelta || _pendingDelta.message_id !== data.message_id) {
+          _pendingDelta = { message_id: data.message_id, hasContent: false, hasBlocks: false, hasThought: false }
+        }
+        _pendingDelta.hasThought = true
+        _pendingDelta.thought_text = data.thought_text || ""
+        if (!deltaFlushTimer.running) deltaFlushTimer.start()
       }
       return
     }
     if (evName === "tool_call" && data.thread_id === activeThreadId && data.tool) {
+      flushPendingDelta()
       if (liveMessage && liveMessage.id === data.message_id) {
         var copy2 = Object.assign({}, liveMessage)
         var tlist = (copy2.tool_calls || []).slice()
@@ -893,6 +930,7 @@ Item {
       return
     }
     if ((evName === "turn_done" || evName === "turn_error") && data.thread) {
+      flushPendingDelta()
       upsertThreadList(data.thread)
       var isErr = (evName === "turn_error")
       var isCancel = !!data.cancelled
