@@ -2,6 +2,12 @@
 
 All notable changes to **Max Assistant** (`dosephjowney.max`) are documented in this file.
 
+## [1.1.1] - 2027-01-01
+
+### Fixed & Improved
+- **Glitch-Free Grab & Throw (`MaxAssistant.qml`)**: Reverted dynamic Wayland layer-shell surface resizing (`184×204` ↔ full-screen) that caused mid-drag coordinate jumps and 1–2 frame screen-edge flashes on Hyprland, restoring smooth 1:1 grab, drag, and toss physics.
+- **Idle Dirty-Check Paint Skipping (`MaxAssistant.qml`)**: Kept CPU/GPU usage low without surface resizing by skipping `Canvas.requestPaint()` completely (`0fps`) whenever Max is stationary/calm and neither blinking, moving, nor shifting gaze, while tuning thinking CRT ticks to `~7fps` and keeping active motion/blinks/gags at `~24fps`.
+
 ## [1.1.0] - 2026-12-29
 
 ### Performance & Efficiency

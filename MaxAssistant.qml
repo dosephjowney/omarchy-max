@@ -782,8 +782,7 @@ Item {
   }
 
   // =========================================================================
-  // 1. Max Character Desktop Window (compact 184x204 layer-shell surface normally;
-  //    expands to full-screen only during active drag for smooth 1:1 2D toss!)
+  // 1. Max Character Desktop Window (full-screen pass-through, zero resize glitches!)
   // =========================================================================
   PanelWindow {
     id: maxWin
@@ -794,25 +793,11 @@ Item {
     WlrLayershell.layer: WlrLayer.Top
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 
-    readonly property int winLeft: root.draggingMax
-      ? 0
-      : Math.max(0, Math.min(Math.max(0, Math.round(root.screenW) - 184), Math.round(root.maxX - 44)))
-    readonly property int winBottom: root.draggingMax
-      ? 0
-      : Math.max(0, Math.min(Math.max(0, Math.round(root.screenH) - 204), Math.round(root.maxY - 36)))
-    readonly property bool isFullScreen: width >= root.screenW - 2
-
     anchors {
-      top: root.draggingMax
+      top: true
       bottom: true
       left: true
-      right: root.draggingMax
-    }
-    implicitWidth: 184
-    implicitHeight: 204
-    margins {
-      left: winLeft
-      bottom: winBottom
+      right: true
     }
 
     // Idle: only Max's 96x112 box takes pointer input; while dragging: full-screen capture!
@@ -825,8 +810,8 @@ Item {
 
     Item {
       id: maxBox
-      x: Math.round(root.maxX) - maxWin.winLeft
-      y: Math.round((maxWin.height > 0 ? maxWin.height : (root.draggingMax ? root.screenH : 204)) - (root.maxY - maxWin.winBottom) - height)
+      x: Math.round(root.maxX)
+      y: Math.round((maxWin.height > 0 ? maxWin.height : root.screenH) - root.maxY - height)
       width: 96
       height: 112
 
@@ -846,6 +831,7 @@ Item {
       property real targetLookX: 0
       property real targetLookY: 0
       property bool hovered: maxMouse.containsMouse
+      property string _lastPaintKey: ""
 
       // Mini CRT Pong state
       property real pongBx: 45
@@ -853,13 +839,14 @@ Item {
       property real pongVx: 1.35
       property real pongVy: 0.95
 
-      // 3-tier adaptive frame rate: ~24fps for motion/gags, ~12fps while thinking, ~8fps when calm/idle.
+      // 3-tier adaptive frame rate: ~24fps for motion/gags/blinks, ~7fps while thinking, ~5fps poll when calm/idle (skips repaint when unchanged).
       readonly property int targetIntervalMs: (root.draggingMax
         || root.airborne
         || root.flightMode !== ""
         || root.landingSquash > 0
         || root.crashDust > 0
         || root.balloonPopFlash > 0
+        || maxCanvas.blinking
         || (root.audioPlaying && root.activity !== "nap" && root.activity !== "dysentery")
         || (!root.thinking
             && root.activity !== "idle"
@@ -874,7 +861,7 @@ Item {
             && root.activity !== "dysentery"
             && root.activity !== "sniff_trash"))
         ? 42
-        : (root.thinking ? 83 : 125)
+        : (root.thinking ? 140 : 200)
 
       Timer {
         id: animTimer
@@ -1459,7 +1446,25 @@ Item {
           maxCanvas.lookX += (gx - maxCanvas.lookX) * gazeLerp
           maxCanvas.lookY += (gy - maxCanvas.lookY) * gazeLerp
 
-          maxCanvas.requestPaint()
+          var isStaticCalm = !root.thinking
+            && !root.draggingMax
+            && !root.airborne
+            && root.flightMode === ""
+            && root.landingSquash <= 0
+            && root.crashDust <= 0
+            && root.balloonPopFlash <= 0
+            && !(root.audioPlaying && root.activity !== "nap" && root.activity !== "dysentery")
+            && (root.activity === "idle" || root.activity === "sit" || root.activity === "sunglasses"
+                || root.activity === "bsod" || root.activity === "dysentery" || root.activity === "sadmac")
+          var paintKey = root.activity + "|" + root.facing + "|" + (maxCanvas.blinking ? 1 : 0)
+            + "|" + (root.balloonOpen ? 1 : 0) + "|" + (maxCanvas.hovered ? 1 : 0)
+            + "|" + (root.theme.dark ? 1 : 0) + "|" + maxClient.liveToolKind
+            + "|" + Math.round(root.maxX) + "," + Math.round(root.maxY)
+            + "|" + Math.round(maxCanvas.lookX * 16) + "," + Math.round(maxCanvas.lookY * 16)
+          if (!isStaticCalm || paintKey !== maxCanvas._lastPaintKey) {
+            maxCanvas._lastPaintKey = paintKey
+            maxCanvas.requestPaint()
+          }
         }
       }
 
@@ -3038,10 +3043,7 @@ Item {
         property double lastPetMs: 0
 
         function screenPt(mouse) {
-          var pt = maxMouse.mapToItem(maxWin.contentItem, mouse.x, mouse.y)
-          if (maxWin.isFullScreen) return pt
-          var winTop = root.screenH - maxWin.winBottom - (maxWin.height > 0 ? maxWin.height : 204)
-          return Qt.point(maxWin.winLeft + pt.x, winTop + pt.y)
+          return maxMouse.mapToItem(maxWin.contentItem, mouse.x, mouse.y)
         }
 
         function releaseDrag(doThrow) {
@@ -3120,7 +3122,6 @@ Item {
               root.theme.playSound("windowshade-up", "0.18")
             }
             if (movedEnough) {
-              if (!maxWin.isFullScreen) return
               var winH = maxWin.height > 0 ? maxWin.height : root.screenH
               var prevX = root.maxX
               root.maxX = Math.max(root.minX, Math.min(root.maxAllowedX, pt.x - grabOffsetX))
